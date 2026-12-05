@@ -24,3 +24,14 @@ style of SheepShaver, with a patched ROM, on the Emu68 PowerPC core. SheepShaver
 itself stops at Mac OS 9.0.4.
 
 Re-check when Emu68 1.1 is released.
+
+## PowerPC accelerator boards
+
+**Idea to evaluate later (a hypothesis, nothing tested):** CyberStorm PPC and
+Blizzard PPC boards carry a 603e or 604e, CPUs that Mac OS knows. The same
+SheepShaver-style backend could in principle run on them, giving PowerPC work
+real hardware before Emu68's PowerPC core is released.
+
+To check first: how the 68k and PowerPC sides share memory and keep caches
+coherent on these boards, and what WarpOS and PowerUP let a program control
+on the PowerPC side (supervisor mode, exception vectors, memory mapping).

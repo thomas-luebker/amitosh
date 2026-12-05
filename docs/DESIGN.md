@@ -7,6 +7,11 @@ Basilisk II's AmigaOS port is the running base. ShapeShifter (35,000 lines of
 or rewritten one at a time. Mac and Amiga share one address space and the real
 CPU executes Mac code.
 
+**Rule: the Amiga host layer stays CPU-neutral.** Video, sound, network,
+storage, GUI and preferences must not assume the Mac runs on the same CPU as
+AmigaOS. A later PowerPC backend (SheepShaver-style, see WATCH.md) should be
+able to reuse them unchanged; only the CPU, ROM and trap layer would differ.
+
 ## Target machines
 
 **Rule: nothing may require an MMU.** Where one exists it may speed things up.
