@@ -1,0 +1,17 @@
+build/
+vendor/
+*.rom
+*.ROM
+roms/
+*.hfv
+*.dsk
+.DS_Store
+dist/
+__pycache__/
+*.pyc
+a.out
+.!*
+
+# Local agent instructions (not published)
+CLAUDE.md
+.claude/

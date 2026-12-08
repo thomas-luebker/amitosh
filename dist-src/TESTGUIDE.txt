@@ -1,0 +1,167 @@
+Amitosh 0.2.0 - TEST GUIDE
+==========================
+
+Install and first start: README.txt.
+
+NEW IN 0.2.0: a fix for a freeze on PiStorm. A tester's 0.1.19 log stopped
+while the Mac closed the serial port; as far as we can tell from the code,
+Amitosh waited for the serial device for ever there. It now waits a few
+seconds at most and writes "SERIAL" lines to the log. Not yet confirmed on
+real hardware. Also new: the Mac volume "Amiga" with all Amiga drives, and
+double-click mounting (section 6). Since 0.1.19 Amitosh calls the Amiga in a
+new way on 68040 and 68060 (F-line words), which made it much faster on
+PiStorm/Emu68: 85 to 107 % of ShapeShifter in a tester's benchmark.
+
+1. FIRST RUN: DEFAULT SETTINGS, SEND THE LOG
+a) If you used an earlier test build: remove any lines you added by hand
+   (seriala none/0, serialb none/0, tickirq, nestirq, exacttimer,
+   morepatches, supervisor, irqhold, oldemulops) from ENVARC:Amitosh_prefs
+   and ENV:Amitosh_prefs (named configuration: ENVARC:Amitosh/<name>.prefs).
+b) Start the Mac as usual. Use it for at least 3 minutes (or run Amitosh
+   Control > Benchmark and say so).
+c) Quit with Special > Shut Down. If something went wrong, send
+   SYS:Amitosh-Host.log (before starting Amitosh again). If it freezes: wait
+   30 s, copy RAM:Amitosh-Host.log and send that.
+
+2. LOG FILES
+   RAM:Amitosh-Host.log    everything; lost at a reset
+   SYS:Amitosh-Host.log    important lines, a status block every 30 seconds
+   SYS:Amitosh-Host.old    the same from the run before
+   Another place for the disk log:
+       echo >ENV:Amitosh-LogFile "Work:Amitosh-Host.log"
+       copy ENV:Amitosh-LogFile ENVARC:
+   Logging off: create ENVARC:Amitosh-NoLog and restart the Amiga.
+   Speed problems: add the line "profile true" (section 3). The log then
+   gets PROF and CPU lines (where the time goes). Off by default.
+
+3. ALL HIDDEN SETTINGS (experimental ones are off; leave "supervisor" off)
+   Most of these are not in the settings windows. Add a line to ENV:Amitosh_prefs AND
+   ENVARC:Amitosh_prefs while Amitosh is not running. If a line with that name
+   is there already, change it. Named configurations are in
+   ENVARC:Amitosh/<name>.prefs.
+       Example line:   directvideo true
+   For the run of section 1 add NONE of these. Others only afterwards, one at a time.
+   "emulator" = tried only on our emulated Amiga.
+
+   Pref          Default  What it does                           Tried
+   ------------  -------  -------------------------------------  -----------
+   oldemulops    false    old way of calling the Amiga, for      emulator,
+                          comparison only (very slow on          PiStorm
+                          PiStorm)
+   profile       false    measuring: CPU and PROF lines in the   emulator
+                          log. Settings saved by a 0.1.18 to
+                          0.2.0 test build keep "true"
+   modeswitch    true     in a window the Mac may change colour  emulator
+                          depth (Monitors control panel)
+   resswitch     true     ... and the screen size (needs         emulator
+                          modeswitch)
+   screenswitch  false    the same on an own screen. HANGS our   fails
+                          emulator after a size change
+   idlewait      false    EXPERIMENTAL: sleep while the Mac is   emulator
+                          idle (checkbox "Sleep when idle";
+                          try it only after the run above)
+   fastflush     true     shorter way for cache flushes; please  emulator
+                          try false too
+   frameskip     2        picture refresh every Nth 60th of a    emulator
+                          second (2 = 30 per second)
+   directaline   false    Mac system calls through our own CPU   emulator
+                          vector
+   directvideo   false    draw into card memory in more cases,   emulator,
+                          repaint only what changed              partly
+   diskthread    false    disk image access in its own process   emulator
+   supervisor    false    DO NOT ENABLE. Mac code in supervisor  7.5.5 only;
+                          mode: 8.0 bombs, 7.5.5 boots slower    8.0 bombs
+   remote        false    remote control for troubleshooting     emulator,
+                          (Docs/MACAGENT.md)                     partly
+   tickirq       false    EXPERIMENTAL: 60 Hz from a software    emulator
+                          interrupt (slow or lagging Mac)
+   irqhold       false    EXPERIMENTAL: no Mac interrupts in     emulator
+                          the middle of Amiga-side work
+   nestirq       false    EXPERIMENTAL: Mac interrupts may nest  emulator
+                          (try against freezes; includes
+                          irqhold; no effect with supervisor)
+   exacttimer    false    EXPERIMENTAL: Mac timers run when      emulator
+                          due, not 60 times a second
+   morepatches   false    EXPERIMENTAL: two more System patches  emulator
+                          (AppleTalk driver, SCSI; try against
+                          freezes)
+
+   A saved "frameskip 6" (an old default) is read as 2.
+   Size changes in Monitors work after your first click or key press.
+
+4. WHAT TO SEND
+   - What you did and saw (a photo helps), and how you started (icon or Shell).
+   - Amiga model, CPU or accelerator and its software version, RAM, graphics
+     card and driver, AmigaOS version, keymap. MiSTer: the core's CPU settings.
+   - ROM file name, Mac OS version, disk image size.
+   - ENVARC:Amitosh_prefs (and ENVARC:Amitosh/ if you use configurations).
+   - The log files of section 2, and Amitosh/CPU/Amitosh.crash if it exists.
+     Copy them before you restart.
+
+5. ALSO WORTH TESTING
+   [ ] Colour at 8, 16 and 32 bit (8 bit gray: tell us the ROM)
+   [ ] Mouse and keyboard (German keys: Y/Z, umlauts, @)
+   [ ] Sound: Paula (default), then AHI (settings: Sound = AHI, "Choose audio
+       mode..."). AHI has never run.
+   [ ] Network "Built-in (NAT)": see section 8. A SANA-II card has never run.
+   [ ] Own screen through "Choose screen mode..."
+   [ ] Your programs and games. CD games: "No CD-ROM" OFF (nocdrom false).
+
+6. AMIGA DRIVES AND AMITOSH CONTROL (Mac side)
+   Since 0.2.0 the Mac volume "Amiga" shows ALL Amiga drives: every mounted
+   Amiga volume (Work, RAM Disk, a CD, a USB stick ...) is a folder in it, and
+   "Amitosh Control" sits next to them. Settings, page Disks: "Shared folder"
+   is "*" (button "All Amiga drives"). An older saved setting (WORK: or
+   Amitosh/Shared) keeps working as before: press "All Amiga drives", Save.
+   [ ] Open the volume "Amiga": are all your drives there? Open Work, copy a
+       file from the Mac into it and one out of it.
+   [ ] Insert a floppy or USB stick on the Amiga: does its folder appear
+       (close and reopen the window if not)?
+   [ ] Open "Amitosh Control": Info, Benchmark, Mount, Agent. Please run the
+       benchmark and send "Amitosh Control Results.txt".
+   [ ] Mount tab: mount a disk image (CD .iso, floppy .img/.dsk, hard disk
+       .hfv) while the Mac runs. Click a drive, then folders, to find the
+       image; images are marked [I] and listed first. Double-click the image
+       (or select it and press Return / click Mount). Mount R/W = writable.
+       The drives themselves need no mounting: they are in "Amiga" already.
+   From the Amiga:  rx Amitosh/Scripts/amitosh-ctl.rexx media
+   (the ARexx scripts have never run).
+
+7. KNOWN PROBLEMS
+   - Do NOT use "Prepare Amitosh A1200": it hangs our emulator at the restart.
+     If plain "Prepare Amitosh" fails, tell us what it says.
+   - If Prepare Amitosh says it uses PrepareEmul, tell us: with that kind of
+     reservation our emulator hung at the quit hotkey (Mac OS 8.0, as in 0.1.14).
+     With the new ReserveLow it did not. Quit with Special > Shut Down.
+   - PiStorm: the freeze of 0.1.19 (serial port close) should be fixed;
+     not yet confirmed. If it still freezes, use "seriala none/0" and
+     "serialb none/0" again and tell us.
+   - MiSTer BigMig: crash with Guru 80000004, cause unknown.
+   - The Mac uses 100 % CPU when idle (unless "Sleep when idle" is on).
+   - Own screen: other programs' requesters can hang the Amiga (seen on the
+     emulator). Use a window if that happens.
+   - A Workbench too small for a colour window shows only its top left part.
+   - Mac OS 8 "Shared Library Manager" is handled on a 68060; on a 68040 it is
+     untested (if it freezes, remove that extension).
+   - A hard disk image with several partitions mounts only the first.
+   - Vampire and 68030 or lower: not tested.
+
+8. NETWORK: BROWSE THE WEB FROM THE MAC (built-in NAT, no network card)
+   Needs a running TCP/IP stack on the Amiga (Roadshow, AmiTCP, Miami, ...).
+   1. Amitosh Settings: "Network card" = "Built-in (uses your TCP/IP stack)"
+      (or the line "ether nat" in ENV:Amitosh_prefs and ENVARC:Amitosh_prefs).
+   2. Mac: Control Panels > TCP/IP: Connect via "Ethernet", Configure "Using
+      DHCP Server". Mac OS ships with TCP/IP inactive: answer "Yes" to "Make
+      TCP/IP active", close the panel, "Save". The Mac gets 10.0.2.15, router
+      10.0.2.2, name server 10.0.2.3 (if DHCP fails, type these in by hand,
+      mask 255.255.255.0).
+   3. Browser: Netscape Navigator 3.01, which comes with Mac OS 8 ("Browse the
+      Internet" on the desktop). The Internet disk images do steps 2 and 3
+      already (home page http://frogfind.com/).
+   HTTPS does NOT work in browsers this old. Use plain http:// sites made
+   for old browsers: http://frogfind.com/ (search, and it rewrites modern
+   pages), http://68k.news/, http://info.cern.ch/.
+   Seen working only on an emulated Amiga (68060, its own bsdsocket.library):
+   DHCP, DNS and pages at about 50 KB/s. Please report: your TCP/IP stack,
+   whether a page loads, roughly how fast, and SYS:Amitosh-Host.log if the
+   Mac or the Amiga hangs.

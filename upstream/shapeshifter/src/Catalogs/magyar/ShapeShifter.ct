@@ -1,0 +1,537 @@
+## version $VER: ShapeShifter.catalog 40.1 (6.12.98)
+## codeset 0
+## language magyar
+;
+; Titles and requester gadgets
+;
+MSG_SCREENTITLE
+ShapeShifter Macintosh Emulátor ©1993-2001 Christian Bauer.
+;
+MSG_ABOUT_REQ
+ShapeShifter V%d.%d\n\
+©1993-2001 \n\
+Christian Bauer\n\
+Max-Planck-Str.60\n\
+55124 Mainz\n\
+Németország\n\n\
+EMail: Christian.Bauer@uni-mainz.de\n\n\
+Freely distributable.
+;
+MSG_REQTITLE
+ShapeShifter
+;
+MSG_ABOUTTITLE
+A ShapeShifter-rõl...
+;
+MSG_REQGADS
+Kilépés
+;
+MSG_REQGADSOK
+Rendben
+;
+MSG_FILEHAIL
+Válassza ki a FileDisk filet
+;
+MSG_SCREENHAIL
+Válassza ki a képernyõmódot
+;
+MSG_DEVICEHAIL
+Válasszon vezérlõt
+;
+MSG_PARTHAIL
+Válassza ki az egységet
+;
+MSG_TRYREQGADS
+Igen|Kilépés
+;
+MSG_EXTVIDEOHAIL
+Válassza ki a  video vezérlõt
+;
+MSG_PREFSHAIL
+Válasszon ki egy beállítási file-t
+;
+; Error messages
+;
+MSG_NOPREP
+A PrepareEmul nincs installálva.\n\
+Futassa le a PrepareEmul-t és utána \n\
+próbálja újraindítani a ShapeShifter-t.
+;
+MSG_NO68020
+A ShapeShifter-hez legalább\n\
+68020-as processzor kell.
+;
+MSG_NOMEM
+Nincs elég memória a ShapeShifter\n\
+elindításához.
+;
+MSG_NOSCREEN
+A Macintosh képernyõt nem lehet\n\
+létrehozni.\n\
+Vagy nincs elég memória vagy a\n\
+kiválasztott grafikus mód nem \n\
+megjeleníthetõ az ön \n\
+Amigáján.
+;
+MSG_NOEGS
+Az EGS rendszer nincs az\n\
+ön Amigájára felinstallálva.
+;
+MSG_NOTRUEAMIGA
+A 15 és 24 bites képernyõmódok\n\
+nem használhatók az 'Amiga bitplanek'\n\
+képernyõ módban.
+;
+MSG_NO124VGA
+Az 1, 2 vagy 4 bit színmélységû módok\n\
+csak az 'Amiga bitplanek' \n\
+képernyõmódban használhatók.
+;
+MSG_NOROM
+A 'ShapeShifter ROM' file\n\
+hiányzik vagy sérült.\n\
+Másolja át ezt a filet abba a \n\
+könyvtárba ahol a ShapeShifter van.
+;
+MSG_ROMVERSION
+A Macintosh ROM verzió-\n\
+száma nem 124.
+;
+MSG_NOTIMER
+A ShapeShifter nem talált \n\
+szabad CIA timer-t.\n\
+Lépjen ki más programokból és\n\
+indítsa újra a ShapeShifter-t.
+;
+MSG_SEMATWICE
+Ne indítsa mégegyszer el\n\
+a ShapeShifter-t. :-)
+;
+MSG_BADPART
+Ez az egység nem használható\n\
+mint DeviceDisk.
+;
+MSG_BADAFD
+A FileDisk-et nem lehet létrehozni.
+;
+MSG_NOCYBERGFX
+A 'cybergraphics.library' nincs\n\
+az ön Amigájara felinstallálva.
+;
+MSG_NOCYBERMODE
+A kiválasztott képernyõmód nincs\n\
+CyberGraphX/Picasso96 módban.
+;
+MSG_NO16BITMODE
+Ön egy 16 bites grafikus módot\n\
+(65536 szín) választott ki,\n\
+de a ShapeShifter-nek egy\n\
+15 bites (32768 szín) mód kell.
+;
+MSG_ROMNOTUSABLE
+Ez a Macintosh ROM nem használható\n\
+a ShapeShifter-rel, mert valami\n\
+szükséges hiányzik belõle.
+;
+MSG_TRYLARGEST
+Az ön által kiválasztott RAM a Macintosh \n\
+számára nem áll rendelkezésre.\n\
+Akarja helyette használni a legnagyobb \n\
+szabad memóriablokkot?
+;
+MSG_ROMCHECKSUM
+Ennek a Macintosh ROM-nak az ellenõrzõösszege\n\
+nem helyes. Ez azt jelentheti hogy a \n\
+ROM sérült. Ennek ellenére használni\n\
+akarja?
+;
+MSG_NOCYBERMEM
+Nincs elég FastRAM a CyberGraphX/\n\
+Picasso96 képernyõ számára.
+;
+MSG_CANTLOADEVD
+A külsõ video vezérlõt\n\
+nem lehet betölteni.
+;
+MSG_ISNOEVD
+A kiválasztott külsõ video\n\
+vezérlõ nem ShapeShifter\n\
+video vezérlõ.
+;
+MSG_ROMSIZE
+A 'ShapeShifter ROM'-filenak\n\
+nem helyes a mérete. Pontosan\n\
+524288 vagy 1048576 bytenak kell lennie.
+;
+MSG_ONLYONEMACBOX
+Az Amiga Ablak típus nem használható\n\
+a "2 monitor" beállításnál.
+;
+MSG_ONLYONEAMIGA
+Nem lehet mindkét monitort az\n\
+"Amiga bitplanek" módra állítani.
+;
+; Main settings window
+;
+MSG_MAINTITLE
+ShapeShifter Beállítások Fõmenü
+;
+MSG_START_GAD
+Indítás (_r)
+;
+MSG_SAVE_GAD
+Kimenté_s
+;
+MSG_QUIT_GAD
+Kilépés (_e)
+;
+MSG_OPENGRAPHICS_GAD
+_Grafika...
+;
+MSG_OPENVOLUMES_GAD
+Egyégek/Kötetek... (_d)
+;
+MSG_OPENFLOPPY_GAD
+Meghajtók... (_f)
+;
+MSG_OPENMEMORY_GAD
+Memória... (_p)
+;
+MSG_OPENSCSI_GAD
+S_CSI...
+;
+MSG_OPENSERIAL_GAD
+Soros... (_l)
+;
+MSG_OPENNETWORK_GAD
+Hálózat... (_n)
+;
+MSG_OPENMISC_GAD
+Egyebek... (_o)
+;
+MSG_PROJECT_MENU
+Menü
+;
+MSG_ABOUT_MENU
+A ShapeShifter-rõl...
+;
+MSG_SAVE_MENU
+Mentés
+;
+MSG_START_MENU
+Indítás
+;
+MSG_QUIT_MENU
+Kilépés
+;
+MSG_OPEN_MENU
+Megnyitás...
+;
+MSG_SAVEAS_MENU
+Mentés mint...
+;
+; Graphics window
+;
+MSG_GRAPHICSTITLE
+ShapeShifter Grafika Beállítások
+;
+MSG_VIDEOMODE_GAD
+Színmélység
+;
+MSG_VIDEOTYPE_GAD
+Képernyõ mód
+;
+MSG_GETDISPLAYID_GAD
+Válasszon...
+;
+MSG_DISPLAYID_GAD
+Képernyõ mód
+;
+MSG_EXTVIDEONAME_GAD
+Külsõ vezérlõ
+;
+MSG_SCREENX_GAD
+Nagyság
+;
+MSG_SCREENY_GAD
+×
+;
+MSG_REFRESHRATE_GAD
+Újrafrissítési fok
+;
+MSG_BLACKBORDER_GAD
+Fekete keret
+;
+MSG_REFRESHALWAYS_GAD
+Állandó újrafrissítés
+;
+MSG_MMUREFRESH_GAD
+MMU újrafrissítés
+;
+MSG_USEAMIGAMOUSE_GAD
+Amiga egér pointer
+;
+MSG_MODE1_LAB
+1 bit (2 szín)
+;
+MSG_MODE2_LAB
+2 bit (4 szín)
+;
+MSG_MODE4_LAB
+4 bit (16 szín)
+;
+MSG_MODE8_LAB
+8 bit (256 szín)
+;
+MSG_MODE15_LAB
+15 bit (32768 szín)
+;
+MSG_MODE24_LAB
+24 bit (16 millió szín)
+;
+MSG_TYPEAMIGA_LAB
+Amiga bitplanek
+;
+MSG_TYPECYBER_LAB
+CyberGfx/P96
+;
+MSG_TYPEEGS_LAB
+EGS
+;
+MSG_TYPEMACINABOX_LAB
+Amiga ablak
+;
+MSG_TYPEEXTERNAL_LAB
+Külsõ
+;
+MSG_ONEMONITOR_LAB
+1 monitor
+;
+MSG_TWOMONITORS_LAB
+2 monitor
+;
+; Volumes window
+;
+MSG_VOLUMESTITLE
+ShapeShifter kötetek
+;
+MSG_AFDNAME1_GAD
+FileDisk 1
+;
+MSG_AFDNAME2_GAD
+FileDisk 2
+;
+MSG_MAKEAFD_GAD
+Létrehozás...
+;
+MSG_ADDNAME1_GAD
+DeviceDisk 1
+;
+MSG_ADDNAME2_GAD
+DeviceDisk 2
+;
+MSG_ADDUNIT_GAD
+Egység
+;
+MSG_ADDSTARTSECTOR_GAD
+Elsõ szektor
+;
+MSG_ADDSECTORS_GAD
+Szektorok száma
+;
+MSG_ADDMAXTRANSFER_GAD
+Maximális átvitel nagysága
+;
+MSG_ADDREMOVABLE_GAD
+Cserélhetõ
+;
+MSG_GETADD_GAD
+Válasszon...
+;
+MSG_BOOTFROM_GAD
+Indítás
+;
+MSG_BOOTLAST_LAB
+Utolsó kiválaszott
+;
+MSG_BOOTANY_LAB
+Bármelyik
+;
+MSG_BOOTFILEDISK1_LAB
+FileDisk 1
+;
+MSG_BOOTDEVICEDISK1_LAB
+DeviceDisk 1
+;
+MSG_BOOTCDROM_LAB
+CD-ROM
+;
+; Misc window
+;
+MSG_MISCTITLE
+ShapeShifter Egyebek
+;
+MSG_MOUSEDIRECT_GAD
+Direkt egér lekérdezés
+;
+MSG_PROTECTROM_GAD
+ROM írás védelem
+;
+MSG_MACOS8MODE_GAD
+MacOS 8 mode
+;
+MSG_AUDIOON_GAD
+Hang engedélyezve
+;
+MSG_USEAHI_GAD
+AHI Engedélyezve
+;
+MSG_GETAUDIOID_GAD
+Válasszon...
+;
+MSG_AUDIOID_GAD
+AHI Típus
+;
+; Serial window
+;
+MSG_SERIALTITLE
+ShapeShifter Soros Beállítások
+;
+MSG_SERDNAMEA_GAD
+Modem port
+;
+MSG_SERDNAMEB_GAD
+Nyomtató port
+;
+MSG_SERDUNIT_GAD
+Egység szám
+;
+MSG_SERDISPAR_GAD
+Párhuzamos egység
+;
+MSG_GETSERD_GAD
+Válasszon...
+;
+MSG_USESCCSERIAL_GAD
+A-Max/Emplant
+;
+; Network window
+;
+MSG_NETWORKTITLE
+ShapeShifter Hálózati Beállítások
+;
+MSG_SANA2NAME_GAD
+Hálózat vezérlõ
+;
+MSG_SANA2UNIT_GAD
+Egység szám
+;
+MSG_GETSANA2_GAD
+Válasszon...
+;
+; SCSI window
+;
+MSG_SCSITITLE
+ShapeShifter SCSI Beállítások
+;
+MSG_SCSINAME_GAD
+SCSI vezérlõ
+;
+MSG_SCSIUNIT_GAD
+Egység
+;
+MSG_SCSIMEMTYPE_GAD
+Memória típusa
+;
+MSG_SCSIDIRECT_GAD
+Direkt átvitel
+;
+MSG_APPLECD_GAD
+Use generic CD-ROM driver
+;
+MSG_APPLEHD_GAD
+Apple hard disk emuláció
+;
+MSG_MEMCHIP_LAB
+Chip RAM
+;
+MSG_MEM24BITDMA_LAB
+24 bit DMA
+;
+MSG_MEMANY_LAB
+Bármelyik
+;
+MSG_FASTCRAPMODE_GAD
+"Summer" mode
+;
+; Memory window
+;
+MSG_MEMORYTITLE
+ShapeShifter Memory Beállítások
+;
+MSG_MEMSIZE_GAD
+Mac memória (KB)
+;
+MSG_LARGESTBLOCK_GAD
+Legnagyobb szabad blokk
+;
+MSG_FASTROM_GAD
+Mac ROM lefoglalás elõször
+;
+MSG_MEMMAX_GAD
+Maximum (KB)
+;
+MSG_ROMMEMTYPE_GAD
+ROM memória típusa
+;
+; Floppy window
+;
+MSG_FLOPPYTITLE
+ShapeShifter Meghajtók Beállításai
+;
+MSG_FLOPPY1_GAD
+Floppy 1
+;
+MSG_FLOPPY2_GAD
+Floppy 2
+;
+MSG_SEARCHFLOPPYS_GAD
+Keresés
+;
+MSG_INHIBITFLOPPY_GAD
+AmigaDOS megtiltása
+;
+MSG_DFNONE_LAB
+Nincs
+;
+MSG_DF0_LAB
+DF0:
+;
+MSG_DF1_LAB
+DF1:
+;
+MSG_DF2_LAB
+DF2:
+;
+MSG_DF3_LAB
+DF3:
+;
+MSG_PH0_LAB
+PH0:
+;
+MSG_PH1_LAB
+PH1:
+;
+; AFD file size window
+;
+MSG_SIZETITLE
+Írja be a FileDisk nagyságát
+;
+MSG_SIZEKB_GAD
+Nagyság KB-okban
+;
+MSG_SIZEOK_GAD
+Válassza ki a filet...
+;
+MSG_SIZECANCEL_GAD
+Megszakítás

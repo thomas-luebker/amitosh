@@ -1,0 +1,536 @@
+## version $VER: ShapeShifter.catalog 40.1 (6.12.98)
+## codeset 0
+## language srpski
+;
+; Titles and requester gadgets
+;
+MSG_SCREENTITLE
+ShapeShifter Mekintoç Emulator ©1993-2001 Christian Bauer.
+;
+MSG_ABOUT_REQ
+ShapeShifter V%d.%d\n\
+©1993-2001 by\n\
+Christian Bauer\n\
+Max-Planck-Str.60\n\
+55124 Mainz\n\
+Germany\n\n\
+EMail: Christian.Bauer@uni-mainz.de\n\n\
+Freely distributable.
+;
+MSG_REQTITLE
+ShapeShifter
+;
+MSG_ABOUTTITLE
+O ShapeShifter-u...
+;
+MSG_REQGADS
+Izlaz
+;
+MSG_REQGADSOK
+OK
+;
+MSG_FILEHAIL
+Odaberite FajlDisk fajl
+;
+MSG_SCREENHAIL
+Odaberite skrin mod
+;
+MSG_DEVICEHAIL
+Odaberite drajver
+;
+MSG_PARTHAIL
+Odaberite disk
+;
+MSG_TRYREQGADS
+Da|Izlaz
+;
+MSG_EXTVIDEOHAIL
+Izaberite video drajver
+;
+MSG_PREFSHAIL
+Odaberite seting fajl
+;
+; Error messages
+;
+MSG_NOPREP
+PrepareEmul nije instaliran.\n\
+Startujte PrepareEmul pa onda\n\
+ponovo startujte ShapeShifter.
+;
+MSG_NO68020
+ShapeShifter zahteva\n\
+barem 68020 procesor.
+;
+MSG_NOMEM
+Nema dovoljno memorije da\n\
+se startuje ShapeShifter.
+;
+MSG_NOSCREEN
+Mekintoç skrin ne mo§e\n\
+biti kreiran.\n\
+Ili nema dovoljno grafiŸke\n\
+memorije ili odabrani grafiŸki\n\
+mod je nemogu†e prikazati na\n\
+vaçoj Amigi.
+;
+MSG_NOEGS
+EGS nije instaliran\n\
+na vaçoj Amigi.
+;
+MSG_NOTRUEAMIGA
+Broj boja od 15 ili 24 bita \n\
+nije mogu† sa 'Amiga bitplejns'\n\
+tipom skrina.
+;
+MSG_NO124VGA
+Kvalitet od 1, 2 ili 4 bit je\n\
+mogu† samo sa 'Amiga bitplejns'\n\
+tipom skrina.
+;
+MSG_NOROM
+Fajl 'ShapeShifter ROM' nedostaje\n\
+ili je oçte†en.\n\
+Kopirajte ovaj fajl u direktorijum\n\
+gde je ShapeShifter.
+;
+MSG_ROMVERSION
+Verzija ovog Mekintoç ROM-a\n\
+nije 124.
+;
+MSG_NOTIMER
+ShapeShifter ne mo§e da naÐe\n\
+slobodan CIA tajmer.\n\
+Zatvorite ostale programe, pa onda\n\
+ponovo startujte ShapeShifter.
+;
+MSG_SEMATWICE
+Molim vas ne pokuçavajte ponovo\n\
+da startujete ShapeShifter. :-)
+;
+MSG_BADPART
+Ova particija (ili disk) se ne mo§e\n\
+iskoristiti kao DivajsDisk.
+;
+MSG_BADAFD
+FajlDisk nije mogao biti napravljen.
+;
+MSG_NOCYBERGFX
+'cybergraphics.library' nije\n\
+instalirana na Vaçoj Amigi.
+;
+MSG_NOCYBERMODE
+Odabrani skrin mod nije\n\
+CyberGraphX/Picasso96 mod.
+;
+MSG_NO16BITMODE
+Odabrali ste 16-to bitni grafiŸki\n\
+mod (65536 boja), ali ShapeShifter\n\
+zahteva 15-to bitni mod (32768 boja).
+;
+MSG_ROMNOTUSABLE
+Ovaj Mekintoç ROM se ne mo§e\n\
+koristiti sa ShapeShifter-om\n\
+jer u njemu neçto nedostaje.
+;
+MSG_TRYLARGEST
+KoliŸina memorije koju ste odabrali\n\
+za Mekintoç nije dostupna.\n\
+Da li §elite umesto toga da iskoristite\n\
+najve†i slobodan blok?
+;
+MSG_ROMCHECKSUM
+¬eksum ovog Mekintoç ROM-a nije\n\
+ispravan. Ovo znaŸi da je ROM mo§da\n\
+oçte†en. Da li stvarno §elite da\n\
+ga koristite?
+;
+MSG_NOCYBERMEM
+Nema dovoljno FastRAM za\n\
+CyberGraphX/Picasso96 skrin.
+;
+MSG_CANTLOADEVD
+Ne mogu da uŸitam spoljni\n\
+video drajver.
+;
+MSG_ISNOEVD
+Odabrani spoljni video\n\
+drajver nije ShapeShifter\n\
+video drajver.
+;
+MSG_ROMSIZE
+Fajl 'ShapeShifter ROM' ima\n\
+pogreçnu veliŸinu. VeliŸina mora\n\
+biti taŸno 524288 ili 1048576 bajta.
+;
+MSG_ONLYONEMACBOX
+Tip 'Amiga prozor' ne mo§e biti\n\
+koriç†en sa podeçavanjem "2 monitora".
+;
+MSG_ONLYONEAMIGA
+Nije mogu†e da podesite oba\n\
+monitora na "Amiga bitplanes".
+;
+; Main settings window
+;
+MSG_MAINTITLE
+ShapeShifter podeçavanja glavni meni
+;
+MSG_START_GAD
+Sta_rt
+;
+MSG_SAVE_GAD
+_Snimi
+;
+MSG_QUIT_GAD
+Izlaz (_e)
+;
+MSG_OPENGRAPHICS_GAD
+_Grafika...
+;
+MSG_OPENVOLUMES_GAD
+Particije/_Diskovi...
+;
+MSG_OPENFLOPPY_GAD
+_Flopi diskovi...
+;
+MSG_OPENMEMORY_GAD
+Memorija... (_p)
+;
+MSG_OPENSCSI_GAD
+S_CSI...
+;
+MSG_OPENSERIAL_GAD
+Seriski port... (_l)
+;
+MSG_OPENNETWORK_GAD
+Mre§a... (_n)
+;
+MSG_OPENMISC_GAD
+Razn_o...
+;
+MSG_PROJECT_MENU
+Projekat
+;
+MSG_ABOUT_MENU
+O ShapeShifter-u...
+;
+MSG_SAVE_MENU
+Snimi
+;
+MSG_START_MENU
+Start
+;
+MSG_QUIT_MENU
+Izlaz
+;
+MSG_OPEN_MENU
+Otvori...
+;
+MSG_SAVEAS_MENU
+Snimi kao...
+;
+; Graphics window
+;
+MSG_GRAPHICSTITLE
+ShapeShifter grafiŸka podeçavanja
+;
+MSG_VIDEOMODE_GAD
+Broj boja
+;
+MSG_VIDEOTYPE_GAD
+Tip skrina
+;
+MSG_GETDISPLAYID_GAD
+Odaberi...
+;
+MSG_DISPLAYID_GAD
+Skrin mod
+;
+MSG_EXTVIDEONAME_GAD
+Spoljni drajver
+;
+MSG_SCREENX_GAD
+VeliŸina
+;
+MSG_SCREENY_GAD
+×
+;
+MSG_REFRESHRATE_GAD
+Brzina osve§avanja
+;
+MSG_BLACKBORDER_GAD
+Crni okvir
+;
+MSG_REFRESHALWAYS_GAD
+Uvek osve§avaj
+;
+MSG_MMUREFRESH_GAD
+MMU osve§avanje
+;
+MSG_USEAMIGAMOUSE_GAD
+Amiga pointer miça
+;
+MSG_MODE1_LAB
+1 bit (2 boje)
+;
+MSG_MODE2_LAB
+2 bita (4 boje)
+;
+MSG_MODE4_LAB
+4 bita (16 boja)
+;
+MSG_MODE8_LAB
+8 bita (256 boja)
+;
+MSG_MODE15_LAB
+15 bita (32768 boja)
+;
+MSG_MODE24_LAB
+24 bita (16 mil. boja)
+;
+MSG_TYPEAMIGA_LAB
+Amiga bitplejns
+;
+MSG_TYPECYBER_LAB
+CyberGfx/P96
+;
+MSG_TYPEEGS_LAB
+EGS
+;
+MSG_TYPEMACINABOX_LAB
+Amiga prozor
+;
+MSG_TYPEEXTERNAL_LAB
+Spoljni
+;
+MSG_ONEMONITOR_LAB
+1 monitor
+;
+MSG_TWOMONITORS_LAB
+2 monitora
+;
+; Volumes window
+;
+MSG_VOLUMESTITLE
+ShapeShifter diskovi
+;
+MSG_AFDNAME1_GAD
+FajlDisk 1
+;
+MSG_AFDNAME2_GAD
+FajlDisk 2
+;
+MSG_MAKEAFD_GAD
+Napravi...
+;
+MSG_ADDNAME1_GAD
+DivajsDisk 1
+;
+MSG_ADDNAME2_GAD
+DivajsDisk 2
+;
+MSG_ADDUNIT_GAD
+Jedinica
+;
+MSG_ADDSTARTSECTOR_GAD
+Prvi sektor
+;
+MSG_ADDSECTORS_GAD
+Broj sektora
+;
+MSG_ADDMAXTRANSFER_GAD
+VeliŸina maksimalnog transfera
+;
+MSG_ADDREMOVABLE_GAD
+Promenljiv
+;
+MSG_GETADD_GAD
+Odaberi...
+;
+MSG_BOOTFROM_GAD
+Butuj sa
+;
+MSG_BOOTLAST_LAB
+Poslednje odabrano
+;
+MSG_BOOTANY_LAB
+Bilo koji
+;
+MSG_BOOTFILEDISK1_LAB
+FajlDisk 1
+;
+MSG_BOOTDEVICEDISK1_LAB
+DivajsDisk 1
+;
+MSG_BOOTCDROM_LAB
+CD-ROM
+;
+; Misc window
+;
+MSG_MISCTITLE
+ShapeShifter razno
+;
+MSG_MOUSEDIRECT_GAD
+Direktan mouse polling
+;
+MSG_PROTECTROM_GAD
+ROM zaçti†en od pisanja
+;
+MSG_MACOS8MODE_GAD
+MacOS 8 mod
+;
+MSG_AUDIOON_GAD
+Zvuk ukljuŸen
+;
+MSG_USEAHI_GAD
+Koristi AHI
+;
+MSG_GETAUDIOID_GAD
+Odaberi...
+;
+MSG_AUDIOID_GAD
+AHI mod
+;
+; Serial window
+;
+MSG_SERIALTITLE
+ShapeShifter podeçavanja serijskog porta
+;
+MSG_SERDNAMEA_GAD
+Modem port
+;
+MSG_SERDNAMEB_GAD
+Port çtampaŸa
+;
+MSG_SERDUNIT_GAD
+Broj jedinice
+;
+MSG_SERDISPAR_GAD
+Paralelni ureÐaj
+;
+MSG_GETSERD_GAD
+Odaberi...
+;
+MSG_USESCCSERIAL_GAD
+A-Max/Emplant
+;
+; Network window
+;
+MSG_NETWORKTITLE
+ShapeShifter mre§na podeçavanja
+;
+MSG_SANA2NAME_GAD
+Mre§ni drajver
+;
+MSG_SANA2UNIT_GAD
+Broj jedinice
+;
+MSG_GETSANA2_GAD
+Odaberi...
+;
+; SCSI window
+;
+MSG_SCSITITLE
+ShapeShifter SCSI podeçavanja
+;
+MSG_SCSINAME_GAD
+SCSI drajver
+;
+MSG_SCSIUNIT_GAD
+Jedinica
+;
+MSG_SCSIMEMTYPE_GAD
+Tip memorije
+;
+MSG_SCSIDIRECT_GAD
+Direktan transfer
+;
+MSG_APPLECD_GAD
+Use generic CD-ROM driver
+;
+MSG_APPLEHD_GAD
+Emulacija Apple hard diska
+;
+MSG_MEMCHIP_LAB
+¬ip RAM
+;
+MSG_MEM24BITDMA_LAB
+24 bitna DMA
+;
+MSG_MEMANY_LAB
+Bilo koja
+;
+MSG_FASTCRAPMODE_GAD
+"Summer" mod
+;
+; Memory window
+;
+MSG_MEMORYTITLE
+ShapeShifter memorijska podeçavanja
+;
+MSG_MEMSIZE_GAD
+Mek memorija (KB)
+;
+MSG_LARGESTBLOCK_GAD
+Najve†i slobodan blok
+;
+MSG_FASTROM_GAD
+Alociraj prvo Mek ROM memoriju
+;
+MSG_MEMMAX_GAD
+Maksimum (KB)
+;
+MSG_ROMMEMTYPE_GAD
+Tip ROM memorije 
+;
+; Floppy window
+;
+MSG_FLOPPYTITLE
+ShapeShifter flopi disk podeçavanja
+;
+MSG_FLOPPY1_GAD
+Flopi 1
+;
+MSG_FLOPPY2_GAD
+Flopi 2
+;
+MSG_SEARCHFLOPPYS_GAD
+Odaberi
+;
+MSG_INHIBITFLOPPY_GAD
+"UkoŸiti" AmigaDOS
+;
+MSG_DFNONE_LAB
+Nijedan
+;
+MSG_DF0_LAB
+DF0:
+;
+MSG_DF1_LAB
+DF1:
+;
+MSG_DF2_LAB
+DF2:
+;
+MSG_DF3_LAB
+DF3:
+;
+MSG_PH0_LAB
+PH0:
+;
+MSG_PH1_LAB
+PH1:
+;
+; AFD file size window
+;
+MSG_SIZETITLE
+Unesite §eljenu veliŸinu FajlDiska
+;
+MSG_SIZEKB_GAD
+VeliŸina u KB
+;
+MSG_SIZEOK_GAD
+Odaberite fajl...
+;
+MSG_SIZECANCEL_GAD
+Odustanak

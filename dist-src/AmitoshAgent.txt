@@ -1,0 +1,30 @@
+AmitoshAgent - optional remote control helper (separate download)
+=================================================================
+
+You do not need this to use Amitosh. Amitosh Control works fully without it.
+
+What it is: a small invisible Mac application. With it, a script on the Amiga (or on
+another computer through amiagent) can ask the running Mac for its processes, start and
+quit applications, list, copy and delete files on Mac disks, and move files between the
+Mac and the Amiga. Meant for troubleshooting.
+
+It does nothing unless the Amiga allows it: the Amitosh preference "agent" must be on
+(it is by default) and, for anything beyond the diagnostic report, you must add the line
+    remote true
+to the Amitosh preferences (ENVARC:Amitosh_prefs and ENV:Amitosh_prefs, or the
+configuration you use). Without that line it is switched off.
+
+Installing
+  1. Copy the drawer "AmitoshAgent" into the drawer Amitosh shares with the Mac.
+  2. In the Mac, start Amitosh Control, open the Agent tab, click "Install Agent".
+     (By hand instead: copy AmitoshAgent into System Folder:Startup Items.)
+  3. Restart the Mac, or double-click AmitoshAgent once.
+Tried only on our emulated Amiga with Mac OS 7.5.5; 8.x and real hardware untested. Holding Shift while the Mac starts skips Startup Items.
+
+Removing
+  "Remove Agent" on the Agent tab, or drag it out of Startup Items and restart.
+  Removing it removes the feature; nothing else stays behind.
+
+Switching it off for a while: the "Remote: On/Off" button on the Agent tab.
+
+Documentation: Amitosh/Docs/MACAGENT.md, "Remote control".

@@ -1,0 +1,536 @@
+## version $VER: ShapeShifter.catalog 40.1 (6.12.98)
+## codeset 0
+## language italiano
+;
+; Titles and requester gadgets
+;
+MSG_SCREENTITLE
+ShapeShifter Macintosh-Emulator ©1993-2001 Christian Bauer.
+;
+MSG_ABOUT_REQ
+ShapeShifter V%d.%d ita\n\
+©1993-2001 di\n\
+Christian Bauer\n\
+Max-Planck-Str.60\n\
+55124 Mainz\n\
+Germania\n\n\
+EMail: Christian.Bauer@uni-mainz.de\n\n\
+Freely distributable.
+;
+MSG_REQTITLE
+ShapeShifter
+;
+MSG_ABOUTTITLE
+Informazioni...
+;
+MSG_REQGADS
+Fine
+;
+MSG_REQGADSOK
+Ok
+;
+MSG_FILEHAIL
+Scegli un FileDisk
+;
+MSG_SCREENHAIL
+Scegli un modo video
+;
+MSG_DEVICEHAIL
+Scegli un driver
+;
+MSG_PARTHAIL
+Scegli un volume
+;
+MSG_TRYREQGADS
+Si|Fine
+;
+MSG_EXTVIDEOHAIL
+Scegli un driver video
+;
+MSG_PREFSHAIL
+Choose a settings file
+;
+; Error messages
+;
+MSG_NOPREP
+PrepareEmul non è installato.\n\
+Lancia PrepareEmul e poi prova\n\
+a riavviare ShapeShifter.
+;
+MSG_NO68020
+ShapeShifter richiede almeno\n\
+un processore 68020 o superiore.
+;
+MSG_NOMEM
+Non c'è abbastanza memoria disponibile\n\
+per avviare ShapeShifter.
+;
+MSG_NOSCREEN
+Lo schermo Macintosh non può essere\n\
+creato.\n\
+Non c'è memoria grafica sufficiente\n\
+o il modo video selezionato\n\
+non è disponibile sul vostro Amiga.
+;
+MSG_NOEGS
+EGS non è installato\n\
+sul vostro Amiga.
+;
+MSG_NOTRUEAMIGA
+Le profondità di schermo a 15 o 24 bit\n\
+non sono disponibili con il tipo schermo\n\
+'Amiga Bitplanes'.
+;
+MSG_NO124VGA
+Le profondità di schermo a 1, 2 o 4 Bit\n\
+sono disponibili solo con il tipo schermo\n\
+'Amiga Bitplanes'.
+;
+MSG_NOROM
+Il file 'ShapeShifter ROM' è\n\
+assente o danneggiato. Copia\n\
+questo file nella stessa directory\n\
+dove si trova ShapeShifter.
+;
+MSG_ROMVERSION
+Il numero di versione delle\n\
+ROM Macintosh non è 124.
+;
+MSG_NOTIMER
+ShapeShifter non riesce a trovare\n\
+una CIA-Timer libera.\n\
+Chiudete gli altri programmi e provate\n\
+a riavviare ShapeShifter.
+;
+MSG_SEMATWICE
+Non provate ancora ad\n\
+avviare ShapeShifter. :-)
+;
+MSG_BADPART
+Questo volume non è utilizzabile\n\
+come DeviceDisk.
+;
+MSG_BADAFD
+Il FileDisk non può essere creato.
+;
+MSG_NOCYBERGFX
+La 'cybergraphics.library' non è\n\
+installata sul vostro Amiga.
+;
+MSG_NOCYBERMODE
+Il modo video selezionato non\n\
+è un modo CyberGraphX/Picasso96.
+;
+MSG_NO16BITMODE
+Hai selezionato un modo grafico\n\
+a 16 bit (65536 colori), ma\n\
+ShapeShifter richiede un modo\n\
+a 15 bit (32768 colori).
+;
+MSG_ROMNOTUSABLE
+Questa ROM Macintosh non è utilizzabile\n\
+con ShapeShifter perchè risulta\n\
+mancante di una parte indispensabile.
+;
+MSG_TRYLARGEST
+La quantità di memoria specificata\n\
+per il Macintosh non è disponibile.\n\
+Vuoi utilizzare il blocco libero più\n\
+grande invece?
+;
+MSG_ROMCHECKSUM
+Il checksum di questa ROM Macintosh\n\
+non è corretto. Probabilmente\n\
+la ROM è danneggiata. Nonostante ciò\n\
+vuoi utilizzarla lo stesso?
+;
+MSG_NOCYBERMEM
+Non c'è più memoria fast disponibile\n\
+per lo schermo CyberGraphX/Picasso96.
+;
+MSG_CANTLOADEVD
+Questo driver video esterno\n\
+non può essere caricato.
+;
+MSG_ISNOEVD
+Il driver video esterno\n\
+selezionato non è un driver\n\
+video ShapeShifter.
+;
+MSG_ROMSIZE
+Il file 'ShapeShifter ROM' ha\n\
+una grandezza inesatta. Deve essere\n\
+esattamente 524288 o 1048576 bytes.
+;
+MSG_ONLYONEMACBOX
+Il tipo finestra Amiga non può essere\n\
+usato con l'impostazione a "2 monitors".
+;
+MSG_ONLYONEAMIGA
+Non è possibile impostare entrambe\n\
+i monitors ad "Amiga bitplanes".
+;
+; Main settings window
+;
+MSG_MAINTITLE
+Menu principale di configurazione ShapeShifter
+;
+MSG_START_GAD
+Avvia (_r)
+;
+MSG_SAVE_GAD
+Regi_stra
+;
+MSG_QUIT_GAD
+Fin_e
+;
+MSG_OPENGRAPHICS_GAD
+_Grafica...
+;
+MSG_OPENVOLUMES_GAD
+Volumi/_Dischi...
+;
+MSG_OPENFLOPPY_GAD
+Dischetti... (_f)
+;
+MSG_OPENMEMORY_GAD
+Memoria... (_p)
+;
+MSG_OPENSCSI_GAD
+S_CSI...
+;
+MSG_OPENSERIAL_GAD
+Seria_le...
+;
+MSG_OPENNETWORK_GAD
+Rete... (_n)
+;
+MSG_OPENMISC_GAD
+Varie... (_o)
+;
+MSG_PROJECT_MENU
+Progetto
+;
+MSG_ABOUT_MENU
+Informazioni su ShapeShifter...
+;
+MSG_SAVE_MENU
+Salva
+;
+MSG_START_MENU
+Avvia
+;
+MSG_QUIT_MENU
+Fine
+;
+MSG_OPEN_MENU
+Carica...
+;
+MSG_SAVEAS_MENU
+Salva come...
+;
+; Graphics window
+;
+MSG_GRAPHICSTITLE
+Configurazione grafica ShapeShifter
+;
+MSG_VIDEOMODE_GAD
+Profondità schermo
+;
+MSG_VIDEOTYPE_GAD
+Tipo schermo
+;
+MSG_GETDISPLAYID_GAD
+Seleziona...
+;
+MSG_DISPLAYID_GAD
+Modo video
+;
+MSG_EXTVIDEONAME_GAD
+Driver esterno
+;
+MSG_SCREENX_GAD
+dimensione
+;
+MSG_SCREENY_GAD
+×
+;
+MSG_REFRESHRATE_GAD
+Aggiornamento video
+;
+MSG_BLACKBORDER_GAD
+Bordo nero
+;
+MSG_REFRESHALWAYS_GAD
+Aggiorna sempre
+;
+MSG_MMUREFRESH_GAD
+Refresh MMU
+;
+MSG_USEAMIGAMOUSE_GAD
+Puntatore mouse Amiga
+;
+MSG_MODE1_LAB
+1 Bit (2 Colori)
+;
+MSG_MODE2_LAB
+2 Bit (4 Colori)
+;
+MSG_MODE4_LAB
+4 Bit (16 Colori)
+;
+MSG_MODE8_LAB
+8 Bit (256 Colori)
+;
+MSG_MODE15_LAB
+15 Bit (32768 Colori)
+;
+MSG_MODE24_LAB
+24 Bit (16 Mil. Colori)
+;
+MSG_TYPEAMIGA_LAB
+Amiga Bitplanes
+;
+MSG_TYPECYBER_LAB
+CyberGfx/P96
+;
+MSG_TYPEEGS_LAB
+EGS
+;
+MSG_TYPEMACINABOX_LAB
+Finestra Amiga
+;
+MSG_TYPEEXTERNAL_LAB
+Esterno
+;
+MSG_ONEMONITOR_LAB
+1 monitor
+;
+MSG_TWOMONITORS_LAB
+2 monitors
+;
+; Volumes window
+;
+MSG_VOLUMESTITLE
+Volumi ShapeShifter
+;
+MSG_AFDNAME1_GAD
+FileDisk 1
+;
+MSG_AFDNAME2_GAD
+FileDisk 2
+;
+MSG_MAKEAFD_GAD
+Crea...
+;
+MSG_ADDNAME1_GAD
+DeviceDisk 1
+;
+MSG_ADDNAME2_GAD
+DeviceDisk 2
+;
+MSG_ADDUNIT_GAD
+Unità
+;
+MSG_ADDSTARTSECTOR_GAD
+Primo settore
+;
+MSG_ADDSECTORS_GAD
+Numero di settori
+;
+MSG_ADDMAXTRANSFER_GAD
+Dimensione massima di trasferimento
+;
+MSG_ADDREMOVABLE_GAD
+Removibile
+;
+MSG_GETADD_GAD
+Scegli...
+;
+MSG_BOOTFROM_GAD
+Avvia da
+;
+MSG_BOOTLAST_LAB
+Ultima selezione
+;
+MSG_BOOTANY_LAB
+Qualsiasi
+;
+MSG_BOOTFILEDISK1_LAB
+FileDisk 1
+;
+MSG_BOOTDEVICEDISK1_LAB
+DeviceDisk 1
+;
+MSG_BOOTCDROM_LAB
+CD-ROM
+;
+; Misc window
+;
+MSG_MISCTITLE
+Varie ShapeShifter
+;
+MSG_MOUSEDIRECT_GAD
+Sondaggio diretto Mouse
+;
+MSG_PROTECTROM_GAD
+ROM protetta in scrittura
+;
+MSG_MACOS8MODE_GAD
+MacOS 8 mode
+;
+MSG_AUDIOON_GAD
+Audio abilitato
+;
+MSG_USEAHI_GAD
+Utilizza AHI
+;
+MSG_GETAUDIOID_GAD
+Scegli...
+;
+MSG_AUDIOID_GAD
+Modalità AHI
+;
+; Serial window
+;
+MSG_SERIALTITLE
+Configurazione porte seriali ShapeShifter
+;
+MSG_SERDNAMEA_GAD
+Modem
+;
+MSG_SERDNAMEB_GAD
+Stampante
+;
+MSG_SERDUNIT_GAD
+Unità dispositivo
+;
+MSG_SERDISPAR_GAD
+Dispositivo parallelo
+;
+MSG_GETSERD_GAD
+Scegli...
+;
+MSG_USESCCSERIAL_GAD
+A-Max/Emplant
+;
+; Network window
+;
+MSG_NETWORKTITLE
+Configurazione rete ShapeShifter
+;
+MSG_SANA2NAME_GAD
+Driver di rete
+;
+MSG_SANA2UNIT_GAD
+Unità dispositivo
+;
+MSG_GETSANA2_GAD
+Scegli...
+;
+; SCSI window
+;
+MSG_SCSITITLE
+Configurazione SCSI ShapeShifter
+;
+MSG_SCSINAME_GAD
+Driver SCSI
+;
+MSG_SCSIUNIT_GAD
+Unità
+;
+MSG_SCSIMEMTYPE_GAD
+Tipo memoria
+;
+MSG_SCSIDIRECT_GAD
+Trasferimenti diretti
+;
+MSG_APPLECD_GAD
+Use generic CD-ROM driver
+;
+MSG_APPLEHD_GAD
+Emulazione Disco fisso Apple
+;
+MSG_MEMCHIP_LAB
+Memoria grafica
+;
+MSG_MEM24BITDMA_LAB
+24-Bit DMA
+;
+MSG_MEMANY_LAB
+Qualsiasi
+;
+MSG_FASTCRAPMODE_GAD
+"Summer" mode
+;
+; Memory window
+;
+MSG_MEMORYTITLE
+Configurazione memoria ShapeShifter
+;
+MSG_MEMSIZE_GAD
+Memoria Mac (Kb)
+;
+MSG_LARGESTBLOCK_GAD
+Massimo blocco libero
+;
+MSG_FASTROM_GAD
+Alloca subito la memoria ROM Mac
+;
+MSG_MEMMAX_GAD
+Dimensione massima (Kb)
+;
+MSG_ROMMEMTYPE_GAD
+Tipo di memoria ROM
+;
+; Floppy window
+;
+MSG_FLOPPYTITLE
+Configurazione dischetti ShapeShifter
+;
+MSG_FLOPPY1_GAD
+Dispositivo 1
+;
+MSG_FLOPPY2_GAD
+Dispositivo 2
+;
+MSG_SEARCHFLOPPYS_GAD
+Cerca
+;
+MSG_INHIBITFLOPPY_GAD
+Inibisci AmigaDOS
+;
+MSG_DFNONE_LAB
+Nessuno
+;
+MSG_DF0_LAB
+DF0:
+;
+MSG_DF1_LAB
+DF1:
+;
+MSG_DF2_LAB
+DF2:
+;
+MSG_DF3_LAB
+DF3:
+;
+MSG_PH0_LAB
+PH0:
+;
+MSG_PH1_LAB
+PH1:
+;
+; AFD file size window
+;
+MSG_SIZETITLE
+Inserisci la dimensione desiderata del FileDisk
+;
+MSG_SIZEKB_GAD
+Dimensione in Kb
+;
+MSG_SIZEOK_GAD
+Scegli un file...
+;
+MSG_SIZECANCEL_GAD
+Annulla
