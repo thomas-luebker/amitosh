@@ -679,9 +679,9 @@ bool ASERDPort::configure(uint16 config)
 
 void ASERDPort::set_handshake(uint32 s, bool with_dtr)
 {
-	D(bug(" set_handshake %02x %02x %02x %02x %02x %02x %02x %02x\n",
-		ReadMacInt8(s + 0), ReadMacInt8(s + 1), ReadMacInt8(s + 2), ReadMacInt8(s + 3),
-		ReadMacInt8(s + 4), ReadMacInt8(s + 5), ReadMacInt8(s + 6), ReadMacInt8(s + 7)));
+	D(bug(" set_handshake %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx\n",
+		(unsigned long)ReadMacInt8(s + 0), (unsigned long)ReadMacInt8(s + 1), (unsigned long)ReadMacInt8(s + 2), (unsigned long)ReadMacInt8(s + 3),
+		(unsigned long)ReadMacInt8(s + 4), (unsigned long)ReadMacInt8(s + 5), (unsigned long)ReadMacInt8(s + 6), (unsigned long)ReadMacInt8(s + 7)));
 
 	err_mask = ReadMacInt8(s + shkErrs);
 

@@ -1003,14 +1003,14 @@ void audio_set_sample_size_byval(uint32 value)
 	// Conversion happens per block, so this only needs to be remembered
 	if (value == 8 || value == 16)
 		AudioStatus.sample_size = value;
-	D(bug(" audio_set_sample_size_byval %d\n", AudioStatus.sample_size));
+	D(bug(" audio_set_sample_size_byval %ld\n", (long)AudioStatus.sample_size));
 }
 
 void audio_set_channels_byval(uint32 value)
 {
 	if (value == 1 || value == 2)
 		AudioStatus.channels = value;
-	D(bug(" audio_set_channels_byval %d\n", AudioStatus.channels));
+	D(bug(" audio_set_channels_byval %ld\n", (long)AudioStatus.channels));
 }
 
 bool audio_set_sample_rate(int index)

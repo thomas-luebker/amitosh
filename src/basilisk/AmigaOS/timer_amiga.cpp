@@ -315,7 +315,7 @@ void idle_wait(void)
 {
 	agent_idle_calls++;
 #ifdef AMITOSH_VIDLOG
-	{ static int n = 0; if ((n++ & 1023) == 0) vlog("idle_wait call %d\n", n); }
+	{ static int n = 0; if ((n++ & 1023) == 0) vlog("idle_wait call %ld\n", (long)n); }
 #endif
 	// The Mac has nothing to do: give the CPU back until the next interrupt
 	// (the 60 Hz tick at the latest, or network/audio/serial activity)

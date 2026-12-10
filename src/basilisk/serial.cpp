@@ -50,7 +50,7 @@ SERDPort *the_serd_port[2];
 
 int16 SerialOpen(uint32 pb, uint32 dce, int port)
 {
-	D(bug("SerialOpen port %d, pb %08lx, dce %08lx\n", port, pb, dce));
+	D(bug("SerialOpen port %ld, pb %08lx, dce %08lx\n", (long)port, pb, dce));
 
 	if (port == 0 || port == 2) {
 
@@ -116,7 +116,7 @@ int16 SerialOpen(uint32 pb, uint32 dce, int port)
 
 int16 SerialPrime(uint32 pb, uint32 dce, int port)
 {
-	D(bug("SerialPrime port %d, pb %08lx, dce %08lx\n", port, pb, dce));
+	D(bug("SerialPrime port %ld, pb %08lx, dce %08lx\n", (long)port, pb, dce));
 
 	// Error if port is not open
 	SERDPort *the_port = the_serd_port[port >> 1];
@@ -146,7 +146,7 @@ int16 SerialPrime(uint32 pb, uint32 dce, int port)
 int16 SerialControl(uint32 pb, uint32 dce, int port)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("SerialControl %d, port %d, pb %08lx, dce %08lx\n", code, port, pb, dce));
+	D(bug("SerialControl %ld, port %ld, pb %08lx, dce %08lx\n", (long)code, (long)port, pb, dce));
 
 	// Error if port is not open
 	SERDPort *the_port = the_serd_port[port >> 1];
@@ -170,7 +170,7 @@ int16 SerialControl(uint32 pb, uint32 dce, int port)
 int16 SerialStatus(uint32 pb, uint32 dce, int port)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("SerialStatus %d, port %d, pb %08lx, dce %08lx\n", code, port, pb, dce));
+	D(bug("SerialStatus %ld, port %ld, pb %08lx, dce %08lx\n", (long)code, (long)port, pb, dce));
 
 	// Error if port is not open
 	SERDPort *the_port = the_serd_port[port >> 1];
@@ -200,7 +200,7 @@ int16 SerialStatus(uint32 pb, uint32 dce, int port)
 
 int16 SerialClose(uint32 pb, uint32 dce, int port)
 {
-	D(bug("SerialClose port %d, pb %08lx, dce %08lx\n", port, pb, dce));
+	D(bug("SerialClose port %ld, pb %08lx, dce %08lx\n", (long)port, pb, dce));
 
 	if (port == 0 || port == 2) {
 

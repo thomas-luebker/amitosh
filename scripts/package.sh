@@ -5,7 +5,7 @@
 #
 # Usage:
 #   scripts/package.sh [VERSION]               build everything and the archive, then verify it
-#                                              (e.g. scripts/package.sh 0.2.0; give the version
+#                                              (e.g. scripts/package.sh 0.2.1; give the version
 #                                              of AMITOSH_VERSION in main_amiga.cpp)
 #   scripts/package.sh --lharc-amiga [VERSION] build and stage the tree, print the AmigaOS
 #                                              commands that make the archive with a real LhA
@@ -73,7 +73,7 @@ fi
 
 MODE=lha
 if [ "$1" = "--lharc-amiga" ]; then MODE=amiga; shift; fi
-VER="${1:-0.2.0}"
+VER="${1:-0.2.1}"
 OUT=dist/Amitosh-$VER
 D="$OUT/Amitosh"
 ARCHIVE="dist/Amitosh-$VER.lha"

@@ -176,7 +176,30 @@ int main(void)
 		CHECK(imgfmt_find_hfs(memrd, NULL, &a, &b) == 1 && a == 8 * 2048ull && b == 50 * 2048ull);
 		free(mem);
 	}
+	/* several HFS partitions (and an Apple_HFSX one, not ours): each found by index, in map order */
+	{
+		uint32_t size = 512 * 600;
+		mem = (uint8_t *)calloc(1, size); memlen = size;
+		mem[0] = 'E'; mem[1] = 'R'; be16(mem + 2, 512);
+		pm_entry(mem + 512, 1, 5, "Apple_partition_map");
+		pm_entry(mem + 1024, 64, 100, "Apple_HFS");
+		pm_entry(mem + 1536, 164, 50, "Apple_HFSX");
+		pm_entry(mem + 2048, 214, 200, "Apple_HFS");
+		pm_entry(mem + 2560, 414, 30, "Apple_HFS");
+		CHECK(imgfmt_count_hfs(memrd, NULL) == 3);
+		CHECK(imgfmt_find_hfs_n(memrd, NULL, 0, &a, &b) == 1 && a == 64 * 512ull && b == 100 * 512ull);
+		CHECK(imgfmt_find_hfs_n(memrd, NULL, 1, &a, &b) == 1 && a == 214 * 512ull && b == 200 * 512ull);
+		CHECK(imgfmt_find_hfs_n(memrd, NULL, 2, &a, &b) == 1 && a == 414 * 512ull && b == 30 * 512ull);
+		CHECK(imgfmt_find_hfs_n(memrd, NULL, 3, &a, &b) == 0);
+		CHECK(imgfmt_find_hfs(memrd, NULL, &a, &b) == 1 && a == 64 * 512ull);
+		free(mem);
+	}
 	/* flat volume: nothing found */
+	{
+		mem = (uint8_t *)calloc(1, 512 * 100); memlen = 512 * 100;
+		CHECK(imgfmt_count_hfs(memrd, NULL) == 0);
+		free(mem);
+	}
 	{
 		mem = (uint8_t *)calloc(1, 512 * 100); memlen = 512 * 100;
 		CHECK(imgfmt_find_hfs(memrd, NULL, &a, &b) == 0);

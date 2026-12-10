@@ -109,7 +109,7 @@ static int16 exec_tib(uint32 tib)
 			case scComp:  cmd_str = "COMP "; break;
 			default:      cmd_str = "???  "; break;
 		}
-		D(bug(" %s(%d) %08x %d\n", cmd_str, cmd, ptr, len));
+		D(bug(" %s(%ld) %08lx %ld\n", cmd_str, (long)cmd, (unsigned long)ptr, (long)len));
 #endif
 
 		switch (cmd) {
@@ -204,7 +204,7 @@ int16 SCSIGet(void)
 
 int16 SCSISelect(int id)
 {
-	D(bug("SCSISelect %d\n", id));
+	D(bug("SCSISelect %ld\n", (long)id));
 	if (phase != PH_ARBITRATED)
 		return scSequenceErr;
 
@@ -235,16 +235,16 @@ int16 SCSICmd(int cmd_length, uint8 *cmd)
 #if DEBUG
 	switch (cmd_length) {
 		case 6:
-			D(bug("SCSICmd len 6, cmd %02x %02x %02x %02x %02x %02x\n", cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], cmd[5]));
+			D(bug("SCSICmd len 6, cmd %02lx %02lx %02lx %02lx %02lx %02lx\n", (unsigned long)cmd[0], (unsigned long)cmd[1], (unsigned long)cmd[2], (unsigned long)cmd[3], (unsigned long)cmd[4], (unsigned long)cmd[5]));
 			break;
 		case 10:
-			D(bug("SCSICmd len 10, cmd %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], cmd[5], cmd[6], cmd[7], cmd[8], cmd[9]));
+			D(bug("SCSICmd len 10, cmd %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx\n", (unsigned long)cmd[0], (unsigned long)cmd[1], (unsigned long)cmd[2], (unsigned long)cmd[3], (unsigned long)cmd[4], (unsigned long)cmd[5], (unsigned long)cmd[6], (unsigned long)cmd[7], (unsigned long)cmd[8], (unsigned long)cmd[9]));
 			break;
 		case 12:
-			D(bug("SCSICmd len 12, cmd %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n", cmd[0], cmd[1], cmd[2], cmd[3], cmd[4], cmd[5], cmd[6], cmd[7], cmd[8], cmd[9], cmd[10], cmd[11]));
+			D(bug("SCSICmd len 12, cmd %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx %02lx\n", (unsigned long)cmd[0], (unsigned long)cmd[1], (unsigned long)cmd[2], (unsigned long)cmd[3], (unsigned long)cmd[4], (unsigned long)cmd[5], (unsigned long)cmd[6], (unsigned long)cmd[7], (unsigned long)cmd[8], (unsigned long)cmd[9], (unsigned long)cmd[10], (unsigned long)cmd[11]));
 			break;
 		default:
-			D(bug("SCSICmd bogus length %d\n", cmd_length));
+			D(bug("SCSICmd bogus length %ld\n", (long)cmd_length));
 			break;
 	}
 #endif
@@ -309,7 +309,7 @@ int16 SCSIWrite(uint32 tib)
 
 int16 SCSIComplete(uint32 timeout, uint32 message, uint32 stat)
 {
-	D(bug("SCSIComplete wait %d, msg %08lx, stat %08lx\n", timeout, message, stat));
+	D(bug("SCSIComplete wait %ld, msg %08lx, stat %08lx\n", (long)timeout, message, stat));
 	WriteMacInt16(message, 0);
 	if (phase != PH_TRANSFER)
 		return scPhaseErr;
@@ -332,7 +332,7 @@ int16 SCSIComplete(uint32 timeout, uint32 message, uint32 stat)
 
 uint16 SCSIStat(void)
 {
-	D(bug("SCSIStat returns %04x\n", fake_status));
+	D(bug("SCSIStat returns %04lx\n", (unsigned long)fake_status));
 	return fake_status;
 }
 

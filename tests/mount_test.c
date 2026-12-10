@@ -135,6 +135,73 @@ int main(void)
 	CHECK(mnt_effective_ro(MNT_HD, MNT_F_WRITE) == 0);
 	CHECK(mnt_effective_ro(MNT_FLOPPY, MNT_F_WRITE | MNT_F_RO) == 1);
 
+	/* drag and drop: mount or copy */
+	{
+		static uint8_t h[4096];
+		char nm[64];
+		memset(h, 0, sizeof(h));
+		CHECK(drop_classify("Work:x.iso", 650 * 1024 * 1024, h, sizeof(h)) == DROP_MOUNT);
+		CHECK(drop_classify("Work:x.TOAST", 1000, h, sizeof(h)) == DROP_MOUNT);
+		CHECK(drop_classify("Work:x.cue", 300, h, 300) == DROP_MOUNT);
+		CHECK(drop_classify("Work:x.hfv", 20 << 20, h, sizeof(h)) == DROP_MOUNT);
+		CHECK(drop_classify("Work:x.dc42", 838484, h, sizeof(h)) == DROP_MOUNT);
+		/* no signature: copied, whatever the name or size says */
+		CHECK(drop_classify("Work:x.img", 819200, h, sizeof(h)) == DROP_COPY);
+		CHECK(drop_classify("Work:x.dsk", 1474560, h, sizeof(h)) == DROP_COPY);
+		CHECK(drop_classify("Work:Game.hdf", 100 << 20, h, sizeof(h)) == DROP_COPY);	/* Amiga hard file */
+		CHECK(drop_classify("Work:Read Me", 819200, h, sizeof(h)) == DROP_COPY);
+		CHECK(drop_classify("Work:Tool.bin", 12345, h, sizeof(h)) == DROP_COPY);		/* MacBinary */
+		CHECK(drop_classify("Work:x.smi", 1474560, h, sizeof(h)) == DROP_COPY);
+		CHECK(drop_classify("Work:x.img", 819200, h, 100) == DROP_COPY);			/* short header */
+		/* HFS volume header at 1024 */
+		h[1024] = 'B'; h[1025] = 'D';
+		CHECK(drop_classify("Work:x.img", 819200, h, sizeof(h)) == DROP_MOUNT);
+		CHECK(drop_classify("Work:Disk 1", 819200, h, sizeof(h)) == DROP_MOUNT);
+		CHECK(drop_classify("Work:x.img", 819200, h, 1025) == DROP_COPY);
+		h[1024] = 'H'; h[1025] = '+';
+		CHECK(drop_classify("Work:big.hda", 500 << 20, h, sizeof(h)) == DROP_MOUNT);
+		h[1024] = 0xd2; h[1025] = 0xd7;
+		CHECK(drop_classify("Work:mfs.dsk", 409600, h, sizeof(h)) == DROP_MOUNT);
+		h[1024] = h[1025] = 0;
+		/* Apple partition map */
+		h[0] = 'E'; h[1] = 'R'; h[2] = 2; h[3] = 0;
+		CHECK(drop_classify("Work:mac.hdf", 100 << 20, h, sizeof(h)) == DROP_MOUNT);
+		CHECK(drop_classify("Work:mac", 100 << 20, h, sizeof(h)) == DROP_MOUNT);
+		h[2] = 3;		/* not a block size */
+		CHECK(drop_classify("Work:mac", 100 << 20, h, sizeof(h)) == DROP_COPY);
+		memset(h, 0, 16);
+		/* raw CD sectors in a .bin */
+		memset(h + 1, 0xff, 10); h[15] = 1;
+		CHECK(drop_classify("Work:cd.bin", 2352 * 1000, h, sizeof(h)) == DROP_MOUNT);
+		CHECK(drop_classify("Work:cd.bin", 2352 * 1000 + 1, h, sizeof(h)) == DROP_COPY);
+		memset(h, 0, 16);
+
+		CHECK(drop_tree_verdict(0, 0, 0) == DROP_OK);
+		CHECK(drop_tree_verdict(DROP_MAX_FILES, DROP_MAX_BYTES, DROP_MAX_DEPTH) == DROP_OK);
+		CHECK(drop_tree_verdict(DROP_MAX_FILES + 1, 0, 0) == DROP_TOO_MANY);
+		CHECK(drop_tree_verdict(1, DROP_MAX_BYTES + 1, 0) == DROP_TOO_BIG);
+		CHECK(drop_tree_verdict(1, 1, DROP_MAX_DEPTH + 1) == DROP_TOO_DEEP);
+		STREQ(drop_verdict_text(DROP_TOO_BIG), "more than 64 MB");
+		STREQ(drop_verdict_text(DROP_OK), "");
+
+		drop_name("Work:Docs/Read Me.txt", 1, nm, sizeof(nm)); STREQ(nm, "Read Me.txt");
+		drop_name("Work:Docs/Read Me.txt", 2, nm, sizeof(nm)); STREQ(nm, "Read Me 2.txt");
+		drop_name("Read Me", 12, nm, sizeof(nm)); STREQ(nm, "Read Me 12");
+		drop_name("Work:Docs/", 1, nm, sizeof(nm)); STREQ(nm, "Docs");
+		drop_name("Work:", 1, nm, sizeof(nm)); STREQ(nm, "Work");
+		drop_name("RAM:.hidden", 1, nm, sizeof(nm)); STREQ(nm, "_hidden");
+		drop_name("RAM:x.", 1, nm, sizeof(nm)); STREQ(nm, "x.");
+		drop_name("RAM:A very long file name that goes on and on.lha", 1, nm, sizeof(nm));
+		STREQ(nm, "A very long file name that .lha"); CHECK(strlen(nm) == DROP_NAME_MAX);
+		drop_name("RAM:A very long file name that goes on and on.lha", 3, nm, sizeof(nm));
+		STREQ(nm, "A very long file name tha 3.lha"); CHECK(strlen(nm) == DROP_NAME_MAX);
+		drop_name("RAM:A very long file name without any extension at all", 1, nm, sizeof(nm));
+		CHECK(strlen(nm) == DROP_NAME_MAX);
+		drop_name("RAM:file.averyverylongextension", 1, nm, sizeof(nm));
+		STREQ(nm, "file.averyverylongextension");
+		drop_name("RAM:Some.txt", 2, nm, 6); STREQ(nm, "Som 2");
+	}
+
 	/* RESULT lines */
 	mnt_fmt_mount_ok(out, sizeof(out), 3, MNT_CD, 1, 9, "Net:x.iso");
 	STREQ(out, "RESULT MOUNT ok handle=3 kind=cd ro=1 mac=drive 9 path=Net:x.iso");

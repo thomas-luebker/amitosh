@@ -28,6 +28,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 
 #include "sysdeps.h"
 #include "cpu_emulation.h"
@@ -47,6 +48,84 @@ uint8 monitor_desc::next_slot_id = 0x80;
 
 // Vector of pointers to available monitor descriptions, filled by VideoInit()
 vector<monitor_desc *> VideoMonitors;
+
+
+/*
+ *  Trace of the last video driver calls, for the crash report (VideoTraceFormat).
+ *  Each entry also notes the pixelSize of MainDevice's PixMap after the call:
+ *  a 0 there divides by zero in InitGraf (docs/BACKLOG.md, 0.2.1 item 10).
+ */
+
+#define VTRACE_N 32
+struct vtrace_entry {	// 20 bytes, no padding (read raw by debug tools)
+	uint32 data;		// the long after csMode (a display mode ID for SwitchMode)
+	uint32 main_dev;	// MainDevice handle after the call
+	uint16 code, mode;	// csCode, csMode (first word of the parameters)
+	int16 err;
+	uint16 cur_mode, pix_size;
+	char kind;			// 'O' open, 'C' control, 'S' status
+	char pad;
+};
+static vtrace_entry vtrace[VTRACE_N];
+static uint32 vtrace_count = 0;
+
+static bool mac_ptr_ok(uint32 a)
+{
+	return a != 0 && !(a & 1) && ((a >= RAMBaseMac && a < RAMBaseMac + RAMSize) || a < 0x2000);
+}
+
+// pixelSize of MainDevice's PixMap, 0xffff if there is no (valid) MainDevice yet
+static uint16 main_pixel_size(uint32 *gdev_out)
+{
+	uint32 h = ReadMacInt32(0x8a4), g, ph, pm;
+	*gdev_out = h;
+	if (h < RAMBaseMac || !mac_ptr_ok(h) || !mac_ptr_ok(g = ReadMacInt32(h)) || g < 0x2000)
+		return 0xffff;
+	if (!mac_ptr_ok(ph = ReadMacInt32(g + 0x16)) || !mac_ptr_ok(pm = ReadMacInt32(ph)) || pm < 0x2000)
+		return 0xffff;
+	return ReadMacInt16(pm + 32);
+}
+
+static void vtrace_add(char kind, uint16 code, uint32 param, int16 err, uint16 cur_mode)
+{
+	vtrace_entry &e = vtrace[vtrace_count++ % VTRACE_N];
+	e.kind = kind;
+	e.code = code;
+	e.mode = param && mac_ptr_ok(param) ? ReadMacInt16(param) : 0;
+	e.data = param && mac_ptr_ok(param) ? ReadMacInt32(param + 2) : 0;
+	e.err = err;
+	e.cur_mode = cur_mode;
+	e.pix_size = main_pixel_size(&e.main_dev);
+}
+
+// Where the trace lives (logged at start, for memory dump tools)
+void VideoTraceWhere(uint32 *ring, uint32 *count, uint32 *n, uint32 *size)
+{
+	*ring = (uint32)vtrace;
+	*count = (uint32)&vtrace_count;
+	*n = VTRACE_N;
+	*size = sizeof(vtrace_entry);
+}
+
+// The trace as text lines (sprintf is RawDoFmt here: %ld/%lx only). Returns the length.
+int VideoTraceFormat(char *buf, int max)
+{
+	int n = 0;
+	uint32 first = vtrace_count > VTRACE_N ? vtrace_count - VTRACE_N : 0;
+	char line[100];
+	for (uint32 i = first; i < vtrace_count; i++) {
+		const vtrace_entry &e = vtrace[i % VTRACE_N];
+		sprintf(line, "#%ld %lc code %ld mode %04lx data %08lx -> %ld, mode now %02lx, MainDevice %08lx pixelSize %ld\n",
+			(long)i, (long)e.kind, (long)e.code, (unsigned long)e.mode, (unsigned long)e.data, (long)e.err,
+			(unsigned long)e.cur_mode, (unsigned long)e.main_dev, (long)(int16)e.pix_size);
+		int l = strlen(line);
+		if (n + l >= max)
+			break;
+		strcpy(buf + n, line);
+		n += l;
+	}
+	return n;
+}
 
 
 /*
@@ -498,7 +577,7 @@ int16 monitor_desc::driver_open(void)
 	if (r.a[0] == 0)
 		return memFullErr;
 	slot_param = r.a[0];
-	D(bug("SPBlock at %08x\n", slot_param));
+	D(bug("SPBlock at %08lx\n", (unsigned long)slot_param));
 
 	// Find and set default gamma table
 	gamma_table = 0;
@@ -513,13 +592,12 @@ int16 monitor_desc::driver_open(void)
 int16 VideoDriverOpen(uint32 pb, uint32 dce)
 {
 	uint8 slot_id = ReadMacInt8(dce + dCtlSlotId);
-	D(bug("VideoDriverOpen slot %02x\n", slot_id));
+	D(bug("VideoDriverOpen slot %02lx\n", (unsigned long)slot_id));
 
 	monitor_desc *m = find_monitor(slot_id);
-	if (m)
-		return m->driver_open();
-	else
-		return nsDrvErr;
+	int16 err = m ? m->driver_open() : nsDrvErr;
+	vtrace_add('O', 0, 0, err, m ? m->get_apple_mode() : 0);
+	return err;
 }
 
 
@@ -539,7 +617,7 @@ int16 monitor_desc::driver_control(uint16 code, uint32 param, uint32 dce)
 
 		case cscSetMode: {		// Set color depth
 			uint16 mode = ReadMacInt16(param + csMode);
-			D(bug(" SetMode %04x\n", mode));
+			D(bug(" SetMode %04lx\n", (unsigned long)mode));
 
 			// Set old base address in case the switch fails
 			WriteMacInt32(param + csBaseAddr, mac_frame_base);
@@ -554,13 +632,13 @@ int16 monitor_desc::driver_control(uint16 code, uint32 param, uint32 dce)
 				if (!switch_mode(i, param, dce))
 					return controlErr;
 			}
-			D(bug("  base %08x\n", mac_frame_base));
+			D(bug("  base %08lx\n", (unsigned long)mac_frame_base));
 			return noErr;
 		}
 
 		case cscSetEntries:		// Set palette
 		case cscDirectSetEntries: {
-			D(bug(" (Direct)SetEntries table %08x, count %d, start %d\n", ReadMacInt32(param + csTable), ReadMacInt16(param + csCount), ReadMacInt16(param + csStart)));
+			D(bug(" (Direct)SetEntries table %08lx, count %ld, start %ld\n", (unsigned long)ReadMacInt32(param + csTable), (long)ReadMacInt16(param + csCount), (long)ReadMacInt16(param + csStart)));
 			bool is_direct = IsDirectMode(*current_mode);
 			if (code == cscSetEntries && is_direct)
 				return controlErr;
@@ -639,12 +717,12 @@ int16 monitor_desc::driver_control(uint16 code, uint32 param, uint32 dce)
 
 		case cscSetGamma: {		// Set gamma table
 			uint32 user_table = ReadMacInt32(param + csGTable);
-			D(bug(" SetGamma %08x\n", user_table));
+			D(bug(" SetGamma %08lx\n", (unsigned long)user_table));
 			return set_gamma_table(user_table);
 		}
 
 		case cscGrayPage: {		// Fill page with dithered gray pattern
-			D(bug(" GrayPage %d\n", ReadMacInt16(param + csPage)));
+			D(bug(" GrayPage %ld\n", (long)ReadMacInt16(param + csPage)));
 			if (ReadMacInt16(param + csPage))
 				return paramErr;
 
@@ -676,19 +754,19 @@ int16 monitor_desc::driver_control(uint16 code, uint32 param, uint32 dce)
 		}
 
 		case cscSetGray:		// Enable/disable luminance mapping
-			D(bug(" SetGray %02x\n", ReadMacInt8(param + csMode)));
+			D(bug(" SetGray %02lx\n", (unsigned long)ReadMacInt8(param + csMode)));
 			luminance_mapping = ReadMacInt8(param + csMode) != 0;
 			VLOG("VID SetGray %ld\n", (long)luminance_mapping);
 			return noErr;
 
 		case cscSetInterrupt:	// Enable/disable VBL
-			D(bug(" SetInterrupt %02x\n", ReadMacInt8(param + csMode)));
+			D(bug(" SetInterrupt %02lx\n", (unsigned long)ReadMacInt8(param + csMode)));
 			interrupts_enabled = (ReadMacInt8(param + csMode) == 0);
 			return noErr;
 
 		case cscSetDefaultMode: { // Set default color depth
 			uint16 mode = ReadMacInt8(param + csMode);
-			D(bug(" SetDefaultMode %02x\n", mode));
+			D(bug(" SetDefaultMode %02lx\n", (unsigned long)mode));
 			preferred_apple_mode = mode;
 			return noErr;
 		}
@@ -696,7 +774,7 @@ int16 monitor_desc::driver_control(uint16 code, uint32 param, uint32 dce)
 		case cscSwitchMode: {	// Switch video mode (depth and resolution)
 			uint16 mode = ReadMacInt16(param + csMode);
 			uint32 id = ReadMacInt32(param + csData);
-			D(bug(" SwitchMode %04x, %08x\n", mode, id));
+			D(bug(" SwitchMode %04lx, %08lx\n", (unsigned long)mode, (unsigned long)id));
 
 			// Set old base address in case the switch fails
 			WriteMacInt32(param + csBaseAddr, mac_frame_base);
@@ -711,14 +789,14 @@ int16 monitor_desc::driver_control(uint16 code, uint32 param, uint32 dce)
 				if (!switch_mode(i, param, dce))
 					return controlErr;
 			}
-			D(bug("  base %08x\n", mac_frame_base));
+			D(bug("  base %08lx\n", (unsigned long)mac_frame_base));
 			return noErr;
 		}
 
 		case cscSavePreferredConfiguration: {
 			uint16 mode = ReadMacInt16(param + csMode);
 			uint32 id = ReadMacInt32(param + csData);
-			D(bug(" SavePreferredConfiguration %04x, %08x\n", mode, id));
+			D(bug(" SavePreferredConfiguration %04lx, %08lx\n", (unsigned long)mode, (unsigned long)id));
 			preferred_apple_mode = mode;
 			preferred_id = id;
 			return noErr;
@@ -735,14 +813,13 @@ int16 VideoDriverControl(uint32 pb, uint32 dce)
 	uint8 slot_id = ReadMacInt8(dce + dCtlSlotId);
 	uint16 code = ReadMacInt16(pb + csCode);
 	uint32 param = ReadMacInt32(pb + csParam);
-	D(bug("VideoDriverControl slot %02x, code %d\n", slot_id, code));
+	D(bug("VideoDriverControl slot %02lx, code %ld\n", (unsigned long)slot_id, (long)code));
 	VLOG("VID Control %ld p0 %lx p1 %lx\n", (long)code, (long)ReadMacInt32(param), (long)ReadMacInt32(param + 4));
 
 	monitor_desc *m = find_monitor(slot_id);
-	if (m)
-		return m->driver_control(code, param, dce);
-	else
-		return nsDrvErr;
+	int16 err = m ? m->driver_control(code, param, dce) : nsDrvErr;
+	vtrace_add('C', code, param, err, m ? m->get_apple_mode() : 0);
+	return err;
 }
 
 
@@ -755,14 +832,14 @@ int16 monitor_desc::driver_status(uint16 code, uint32 param)
 	switch (code) {
 
 		case cscGetMode:			// Get current color depth
-			D(bug(" GetMode -> %04x, base %08x\n", current_apple_mode, mac_frame_base));
+			D(bug(" GetMode -> %04lx, base %08lx\n", (unsigned long)current_apple_mode, (unsigned long)mac_frame_base));
 			WriteMacInt16(param + csMode, current_apple_mode);
 			WriteMacInt16(param + csPage, 0);
 			WriteMacInt32(param + csBaseAddr, mac_frame_base);
 			return noErr;
 
 		case cscGetEntries: {		// Read palette
-			D(bug(" GetEntries table %08x, count %d, start %d\n", ReadMacInt32(param + csTable), ReadMacInt16(param + csCount), ReadMacInt16(param + csStart)));
+			D(bug(" GetEntries table %08lx, count %ld, start %ld\n", (unsigned long)ReadMacInt32(param + csTable), (long)ReadMacInt16(param + csCount), (long)ReadMacInt16(param + csStart)));
 
 			uint8 *s_pal;									// Source palette
 			uint32 d_pal = ReadMacInt32(param + csTable);	// Destination palette
@@ -805,7 +882,7 @@ int16 monitor_desc::driver_status(uint16 code, uint32 param)
 			return noErr;
 
 		case cscGetBaseAddress:		// Get page base address
-			D(bug(" GetBaseAddress -> %08x\n", mac_frame_base));
+			D(bug(" GetBaseAddress -> %08lx\n", (unsigned long)mac_frame_base));
 			WriteMacInt32(param + csBaseAddr, mac_frame_base);
 			if (ReadMacInt16(param + csPage))
 				return paramErr;
@@ -813,27 +890,27 @@ int16 monitor_desc::driver_status(uint16 code, uint32 param)
 				return noErr;
 
 		case cscGetGray:			// Get luminance mapping flag
-			D(bug(" GetGray -> %d\n", luminance_mapping));
+			D(bug(" GetGray -> %ld\n", (long)luminance_mapping));
 			WriteMacInt8(param, luminance_mapping ? 1 : 0);
 			return noErr;
 
 		case cscGetInterrupt:		// Get interrupt disable flag
-			D(bug(" GetInterrupt -> %d\n", interrupts_enabled));
+			D(bug(" GetInterrupt -> %ld\n", (long)interrupts_enabled));
 			WriteMacInt8(param, interrupts_enabled ? 0 : 1);
 			return noErr;
 
 		case cscGetGamma:
-			D(bug(" GetGamma -> %08x\n", gamma_table));
+			D(bug(" GetGamma -> %08lx\n", (unsigned long)gamma_table));
 			WriteMacInt32(param + csGTable, gamma_table);
 			return noErr;
 
 		case cscGetDefaultMode:		// Get default color depth
-			D(bug(" GetDefaultMode -> %02x\n", preferred_apple_mode));
+			D(bug(" GetDefaultMode -> %02lx\n", (unsigned long)preferred_apple_mode));
 			WriteMacInt8(param + csMode, preferred_apple_mode);
 			return noErr;
 
 		case cscGetCurrentMode:		// Get current video mode (depth and resolution)
-			D(bug(" GetCurMode -> %04x/%08x, base %08x\n", current_apple_mode, current_id, mac_frame_base));
+			D(bug(" GetCurMode -> %04lx/%08lx, base %08lx\n", (unsigned long)current_apple_mode, (unsigned long)current_id, (unsigned long)mac_frame_base));
 			WriteMacInt16(param + csMode, current_apple_mode);
 			WriteMacInt32(param + csData, current_id);
 			WriteMacInt16(param + csPage, 0);
@@ -851,7 +928,7 @@ int16 monitor_desc::driver_status(uint16 code, uint32 param)
 
 		case cscGetModeTiming: {	// Get video timing for specified resolution
 			uint32 id = ReadMacInt32(param + csTimingMode);
-			D(bug(" GetModeTiming %08x\n", id));
+			D(bug(" GetModeTiming %08lx\n", (unsigned long)id));
 			if (!has_resolution(id))
 				return paramErr;
 
@@ -865,19 +942,19 @@ int16 monitor_desc::driver_status(uint16 code, uint32 param)
 		}
 
 		case cscGetModeBaseAddress:	// Get frame buffer base address
-			D(bug(" GetModeBaseAddress -> base %08x\n", mac_frame_base));
+			D(bug(" GetModeBaseAddress -> base %08lx\n", (unsigned long)mac_frame_base));
 			WriteMacInt32(param + csBaseAddr, mac_frame_base);
 			return noErr;
 
 		case cscGetPreferredConfiguration: // Get default video mode (depth and resolution)
-			D(bug(" GetPreferredConfiguration -> %04x/%08x\n", preferred_apple_mode, preferred_id));
+			D(bug(" GetPreferredConfiguration -> %04lx/%08lx\n", (unsigned long)preferred_apple_mode, (unsigned long)preferred_id));
 			WriteMacInt16(param + csMode, preferred_apple_mode);
 			WriteMacInt32(param + csData, preferred_id);
 			return noErr;
 
 		case cscGetNextResolution: {	// Called iteratively to obtain a list of all supported resolutions
 			uint32 id = ReadMacInt32(param + csPreviousDisplayModeID);
-			D(bug(" GetNextResolution %08x\n", id));
+			D(bug(" GetNextResolution %08lx\n", (unsigned long)id));
 
 			switch (id) {
 				case 0:
@@ -920,7 +997,7 @@ int16 monitor_desc::driver_status(uint16 code, uint32 param)
 		case cscGetVideoParameters: {	// Get information about specified resolution/depth
 			uint32 id = ReadMacInt32(param + csDisplayModeID);
 			uint16 mode = ReadMacInt16(param + csDepthMode);
-			D(bug(" GetVideoParameters %04x/%08x\n", mode, id));
+			D(bug(" GetVideoParameters %04lx/%08lx\n", (unsigned long)mode, (unsigned long)id));
 			dm_present = true;	// Display Manager seems to be present
 			D(bug("  Display Manager detected\n"));
 
@@ -971,7 +1048,7 @@ int16 monitor_desc::driver_status(uint16 code, uint32 param)
 
 		case cscGetMultiConnect: {
 			uint32 conn = ReadMacInt32(param + csDisplayCountOrNumber);
-			D(bug(" GetMultiConnect %08x\n", conn));
+			D(bug(" GetMultiConnect %08lx\n", (unsigned long)conn));
 			if (conn == 0xffffffff) {	// Get number of connections
 				WriteMacInt32(param + csDisplayCountOrNumber, 1); // Single-headed
 				return noErr;
@@ -997,12 +1074,11 @@ int16 VideoDriverStatus(uint32 pb, uint32 dce)
 	uint8 slot_id = ReadMacInt8(dce + dCtlSlotId);
 	uint16 code = ReadMacInt16(pb + csCode);
 	uint32 param = ReadMacInt32(pb + csParam);
-	D(bug("VideoDriverStatus slot %02x, code %d\n", slot_id, code));
+	D(bug("VideoDriverStatus slot %02lx, code %ld\n", (unsigned long)slot_id, (long)code));
 	VLOG("VID Status %ld p0 %lx p1 %lx\n", (long)code, (long)ReadMacInt32(param), (long)ReadMacInt32(param + 4));
 
 	monitor_desc *m = find_monitor(slot_id);
-	if (m)
-		return m->driver_status(code, param);
-	else
-		return nsDrvErr;
+	int16 err = m ? m->driver_status(code, param) : nsDrvErr;
+	vtrace_add('S', code, param, err, m ? m->get_apple_mode() : 0);
+	return err;
 }

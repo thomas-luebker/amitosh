@@ -434,6 +434,120 @@ int mnt_pick_kind(const char *name, uint64_t size, const uint8_t *hdr, uint32_t 
 	return MNT_HD;
 }
 
+/* ---- drag and drop ---- */
+
+/* A Mac volume or partition map in the header: Apple partition map ("ER" + a block size), HFS "BD",
+   MFS $D2D7, HFS+ "H+" / "HX" at 1024, or a DiskCopy 4.2 header */
+static int mac_signature(const uint8_t *hdr, uint32_t hdr_len, uint64_t size, const char *name)
+{
+	imgfmt_layout lay;
+	if (hdr_len >= 4 && imgfmt_er_block_size(hdr))
+		return 1;
+	if (hdr_len >= 1026) {
+		const uint8_t a = hdr[1024], b = hdr[1025];
+		if ((a == 'B' && b == 'D') || (a == 0xd2 && b == 0xd7) || (a == 'H' && (b == '+' || b == 'X')))
+			return 1;
+	}
+	if (hdr_len >= 84 && imgfmt_detect(hdr, hdr_len, size, name, &lay) == IMG_DC42)
+		return 1;
+	return 0;
+}
+
+int drop_classify(const char *name, uint64_t size, const uint8_t *hdr, uint32_t hdr_len)
+{
+	static const char *const sure[] = {
+		".iso", ".toast", ".cdr", ".cue", ".hfv", ".hfs", ".dc42", ".diskcopy", ".dmg", NULL
+	};
+	imgfmt_layout lay;
+	int i, k;
+	for (i = 0; sure[i]; i++)
+		if (mext(name, sure[i]))
+			return DROP_MOUNT;
+	if (mext(name, ".bin")) {
+		k = imgfmt_detect(hdr, hdr_len, size, name, &lay);
+		return (k == IMG_BIN2352 || k == IMG_MODE2_2336 || (k == IMG_ISO && lay.apm_block == 2048) ||
+			mac_signature(hdr, hdr_len, size, name)) ? DROP_MOUNT : DROP_COPY;
+	}
+	return mac_signature(hdr, hdr_len, size, name) ? DROP_MOUNT : DROP_COPY;
+}
+
+int drop_tree_verdict(uint32_t files, uint64_t bytes, int depth)
+{
+	if (files > DROP_MAX_FILES)
+		return DROP_TOO_MANY;
+	if (bytes > DROP_MAX_BYTES)
+		return DROP_TOO_BIG;
+	if (depth > DROP_MAX_DEPTH)
+		return DROP_TOO_DEEP;
+	return DROP_OK;
+}
+
+const char *drop_verdict_text(int verdict)
+{
+	switch (verdict) {
+		case DROP_TOO_MANY: return "more than 2000 files and drawers";
+		case DROP_TOO_BIG: return "more than 64 MB";
+		case DROP_TOO_DEEP: return "drawers nested more than 16 deep";
+	}
+	return "";
+}
+
+void drop_name(const char *src, int n, char *out, int outsize)
+{
+	const char *base = src, *p, *dot = NULL;
+	char suffix[12] = "";
+	int blen, elen, room, i, o = 0;
+	for (p = src; *p; p++)
+		if ((*p == '/' || *p == ':') && p[1])
+			base = p + 1;
+	blen = (int)strlen(base);
+	while (blen > 0 && (base[blen - 1] == '/' || base[blen - 1] == ':'))
+		blen--;
+	for (i = blen - 1; i > 0; i--)
+		if (base[i] == '.') {
+			dot = base + i;
+			break;
+		}
+	elen = dot ? blen - (int)(dot - base) : 0;
+	if (elen > 9 || elen == 1) {		/* "x.longextension", "x." : no extension to keep */
+		dot = NULL;
+		elen = 0;
+	}
+	if (n > 1)
+		sprintf(suffix, " %ld", (long)n);	/* %ld: the Amiga build links amiga.lib's RawDoFmt sprintf (%d = 16 bit) */
+	room = DROP_NAME_MAX;
+	if (room > outsize - 1)
+		room = outsize - 1;
+	if (room <= 0) {
+		if (outsize > 0)
+			out[0] = 0;
+		return;
+	}
+	{
+		int stem = (dot ? (int)(dot - base) : blen);
+		int keep = room - elen - (int)strlen(suffix);
+		if (keep < 1) {			/* tiny out: drop the extension first */
+			elen = 0;
+			dot = NULL;
+			stem = blen;
+			keep = room - (int)strlen(suffix);
+		}
+		if (keep < 1)
+			keep = 1;
+		if (stem > keep)
+			stem = keep;
+		for (i = 0; i < stem && o < room; i++)
+			out[o++] = base[i];
+		for (i = 0; suffix[i] && o < room; i++)
+			out[o++] = suffix[i];
+		for (i = 0; dot && i < elen && o < room; i++)
+			out[o++] = dot[i];
+	}
+	out[o] = 0;
+	if (out[0] == '.')
+		out[0] = '_';
+}
+
 int mnt_effective_ro(int kind, int flags)
 {
 	if (kind == MNT_CD)

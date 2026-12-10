@@ -197,7 +197,7 @@ static void find_hfs_partition(cdrom_drive_info &info)
 	uint64 start, len;
 	if (imgfmt_find_hfs(read_cb, info.fh, &start, &len)) {
 		info.start_byte = (loff_t)start;
-		D(bug(" HFS partition found at %d, %d bytes\n", (int)start, (int)len));
+		D(bug(" HFS partition found at %ld, %ld bytes\n", (long)(int)start, (long)(int)len));
 		return;
 	}
 
@@ -220,11 +220,11 @@ static void read_toc(cdrom_drive_info &info)
 
 #if DEBUG
 	// Dump TOC for debugging
-	D(bug(" TOC:\n  %02x%02x%02x%02x        : %d bytes, first track = %d, last track = %d\n", info.toc[0], info.toc[1], info.toc[2], info.toc[3], (info.toc[0] << 8) | info.toc[1], info.toc[2], info.toc[3]));
+	D(bug(" TOC:\n  %02lx%02lx%02lx%02lx        : %ld bytes, first track = %ld, last track = %ld\n", (unsigned long)info.toc[0], (unsigned long)info.toc[1], (unsigned long)info.toc[2], (unsigned long)info.toc[3], (long)((info.toc[0] << 8) | info.toc[1]), (long)info.toc[2], (long)info.toc[3]));
 	for (int i=4; i<804; i+=8) {
-		D(bug("  %02x%02x%02x%02x%02x%02x%02x%02x: ", info.toc[i+0], info.toc[i+1], info.toc[i+2], info.toc[i+3], info.toc[i+4], info.toc[i+5], info.toc[i+6], info.toc[i+7]));
+		D(bug("  %02lx%02lx%02lx%02lx%02lx%02lx%02lx%02lx: ", (unsigned long)info.toc[i+0], (unsigned long)info.toc[i+1], (unsigned long)info.toc[i+2], (unsigned long)info.toc[i+3], (unsigned long)info.toc[i+4], (unsigned long)info.toc[i+5], (unsigned long)info.toc[i+6], (unsigned long)info.toc[i+7]));
 		const char *type = (info.toc[i+2] == 0xaa ? "lead-out" : (info.toc[i+1] & 0x04 ? "data" : "audio"));
-		D(bug("track %d (%s), addr/ctrl 0x%02x, M %d S %d F %d\n", info.toc[i+2], type, info.toc[i+1], info.toc[i+5], info.toc[i+6], info.toc[i+7]));
+		D(bug("track %ld (%s), addr/ctrl 0x%02lx, M %ld S %ld F %ld\n", (long)info.toc[i+2], type, (unsigned long)info.toc[i+1], (long)info.toc[i+5], (long)info.toc[i+6], (long)info.toc[i+7]));
 		if (info.toc[i+2] == 0xaa)
 			break;
 	}
@@ -242,7 +242,7 @@ static void read_toc(cdrom_drive_info &info)
 			break;
 		}
 	}
-	D(bug(" Lead-Out M %d S %d F %d\n", info.lead_out[0], info.lead_out[1], info.lead_out[2]));
+	D(bug(" Lead-Out M %ld S %ld F %ld\n", (long)info.lead_out[0], (long)info.lead_out[1], (long)info.lead_out[2]));
 }
 
 
@@ -363,7 +363,7 @@ static void mount_mountable_volumes(void)
 
 		// Mount disk if flagged
 		if (info->to_be_mounted) {
-			D(bug(" mounting drive %d\n", info->num));
+			D(bug(" mounting drive %ld\n", (long)info->num));
 			M68kRegisters r;
 			r.d[0] = info->num;
 			r.a[0] = 7;	// diskEvent
@@ -425,7 +425,7 @@ int16 CDROMOpen(uint32 pb, uint32 dce)
 			}
 
 			// Add drive to drive queue
-			D(bug(" adding drive %d\n", info->num));
+			D(bug(" adding drive %ld\n", (long)info->num));
 			r.d[0] = (info->num << 16) | (CDROMRefNum & 0xffff);
 			r.a[0] = info->status + dsQLink;
 			Execute68kTrap(0xa04e, &r);		// AddDrive()
@@ -493,7 +493,7 @@ int16 CDROMPrime(uint32 pb, uint32 dce)
 int16 CDROMControl(uint32 pb, uint32 dce)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("CDROMControl %d\n", code));
+	D(bug("CDROMControl %ld\n", (long)code));
 
 	// General codes
 	switch (code) {
@@ -567,7 +567,7 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 
 		case 79: {		// Change block size
 			uint16 size = ReadMacInt16(pb + csParam);
-			D(bug(" change block size to %d bytes\n", size));
+			D(bug(" change block size to %ld bytes\n", (long)size));
 			if (size != 512 && size != 2048) {
 				return paramErr;
 			} else {
@@ -592,7 +592,7 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 				return offLinErr;
 
 			int action = ReadMacInt16(pb + csParam);
-			D(bug(" read TOC %d\n", action));
+			D(bug(" read TOC %ld\n", (long)action));
 			switch (action) {
 				case 1:		// Get first/last track number
 					WriteMacInt8(pb + csParam, bin2bcd[info->toc[2]]);
@@ -685,7 +685,7 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 			return controlErr;
 
 		case 103: {		// AudioTrackSearch
-			D(bug(" AudioTrackSearch postype %d, pos %08x, hold %d\n", ReadMacInt16(pb + csParam), ReadMacInt32(pb + csParam + 2), ReadMacInt16(pb + csParam + 6)));
+			D(bug(" AudioTrackSearch postype %ld, pos %08lx, hold %ld\n", (long)ReadMacInt16(pb + csParam), (unsigned long)ReadMacInt32(pb + csParam + 2), (long)ReadMacInt16(pb + csParam + 6)));
 			if (ReadMacInt8(info->status + dsDiskInPlace) == 0)
 				return offLinErr;
 
@@ -701,7 +701,7 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 		}
 
 		case 104:		// AudioPlay
-			D(bug(" AudioPlay postype %d, pos %08lx, hold %d\n", ReadMacInt16(pb + csParam), ReadMacInt32(pb + csParam + 2), ReadMacInt16(pb + csParam + 6)));
+			D(bug(" AudioPlay postype %ld, pos %08lx, hold %ld\n", (long)ReadMacInt16(pb + csParam), ReadMacInt32(pb + csParam + 2), (long)ReadMacInt16(pb + csParam + 6)));
 			if (ReadMacInt8(info->status + dsDiskInPlace) == 0)
 				return offLinErr;
 
@@ -740,7 +740,7 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 			return noErr;
 
 		case 106:		// AudioStop
-			D(bug(" AudioStop postype %d, pos %08lx\n", ReadMacInt16(pb + csParam), ReadMacInt32(pb + csParam + 2)));
+			D(bug(" AudioStop postype %ld, pos %08lx\n", (long)ReadMacInt16(pb + csParam), ReadMacInt32(pb + csParam + 2)));
 			if (ReadMacInt8(info->status + dsDiskInPlace) == 0)
 				return offLinErr;
 
@@ -854,7 +854,7 @@ int16 CDROMControl(uint32 pb, uint32 dce)
 			return controlErr;
 
 		case 125:		// SetPlayMode
-			D(bug(" SetPlayMode %04x\n", ReadMacInt16(pb + csParam)));
+			D(bug(" SetPlayMode %04lx\n", (unsigned long)ReadMacInt16(pb + csParam)));
 			printf("FATAL: .AppleCD/Control(125): unimplemented call\n");
 			return controlErr;
 
@@ -877,13 +877,13 @@ int16 CDROMStatus(uint32 pb, uint32 dce)
 {
 	drive_vec::iterator info = get_drive_info(ReadMacInt16(pb + ioVRefNum));
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("CDROMStatus %d\n", code));
+	D(bug("CDROMStatus %ld\n", (long)code));
 
 	// General codes (we can get these even if the drive was invalid)
 	switch (code) {
 		case 43: {	// DriverGestalt
 			uint32 sel = ReadMacInt32(pb + csParam);
-			D(bug(" driver gestalt %c%c%c%c\n", sel >> 24, sel >> 16,  sel >> 8, sel));
+			D(bug(" driver gestalt %lc%lc%lc%lc\n", (long)(sel >> 24), (long)(sel >> 16),  (long)(sel >> 8), (long)sel));
 			switch (sel) {
 				case FOURCC('v','e','r','s'):	// Version
 					WriteMacInt32(pb + csParam + 4, 0x05208000);

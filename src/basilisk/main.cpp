@@ -41,6 +41,7 @@ extern "C" void vlog(const char *, ...);
 #include "clip.h"
 #include "adb.h"
 #include "rom_patches.h"
+#include "boot_wait.h"
 #include "user_strings.h"
 #include "prefs.h"
 #include "main.h"
@@ -69,6 +70,36 @@ extern "C" void hlog(const char *, ...);	// kprintf.c: tester log, one line per 
 #else
 #define HL(x) do {} while (0)
 #endif
+
+/*
+ *  Log the XPRAM bytes that decide the ROM's wait for a SCSI startup disk
+ *  (boot_wait.h): $01 wait flags and timeout, $02-$03 SCSI IDs, $78-$7B the
+ *  default startup device (Startup Disk control panel, prefs bootdrive/bootdriver).
+ *  f is $01 as loaded, before Amitosh sets bit 7 (INIT), or at the quit (QUIT).
+ */
+
+static void log_xpram_startup(const char *when, uint8 f)
+{
+#if defined(AMIGA) || defined(__amigaos__)
+	int drive = (int16)((XPRAM[0x78] << 8) | XPRAM[0x79]);
+	int refnum = (int16)((XPRAM[0x7a] << 8) | XPRAM[0x7b]);
+	int id = bw_refnum_scsi_id(refnum);
+	char dev[16];
+	if (id >= 0) {
+		strcpy(dev, "SCSI ID 0");
+		dev[8] = '0' + id;
+	} else
+		strcpy(dev, refnum ? "not SCSI" : "none");
+	hlog("%s XPRAM startup: $01 %02lx (wait for a SCSI startup disk %s, timeout %ld s), $02-03 SCSI IDs %02lx%02lx, "
+		"$78-7B default device drive %ld refnum %ld (%s); ROM wait patch %s %lx; signature %s; EDisk protect patch %s %lx",
+		when, (unsigned long)f, bw_wait_enabled(f) ? "on" : "off", (long)bw_timeout_secs(f),
+		(unsigned long)XPRAM[2], (unsigned long)XPRAM[3], (long)drive, (long)refnum,
+		dev, BootWaitPatch ? "at" : "not found", (unsigned long)BootWaitPatch,
+		memcmp(XPRAM + 0x0c, "NuMc", 4) ? "missing (the ROM resets PRAM)" : "NuMc",
+		HWPrivEDiskPatch ? "at" : "not found", (unsigned long)HWPrivEDiskPatch);
+#endif
+}
+
 
 /*
  *  Initialize everything, returns false on error
@@ -155,6 +186,11 @@ bool InitAll(const char *vmdir)
 	XPRAM[0x7a] = i16 >> 8;
 	XPRAM[0x7b] = i16 & 0xff;
 
+	// Turn off the ROM's wait for a SCSI startup disk (boot_wait.h; the ROM
+	// patch does the same). The loaded value is logged after PatchROM().
+	uint8 loaded_wait_flags = XPRAM[BW_XPRAM_FLAGS];
+	XPRAM[BW_XPRAM_FLAGS] |= BW_DYNWAIT_OFF;
+
 	// Init drivers
 	HL("INIT SonyInit");
 	SonyInit();
@@ -229,6 +265,7 @@ bool InitAll(const char *vmdir)
 		ErrorAlert(STR_UNSUPPORTED_ROM_TYPE_ERR);
 		return false;
 	}
+	log_xpram_startup("INIT", loaded_wait_flags);
 
 #if ENABLE_MON
 	// Initialize mon
@@ -253,6 +290,7 @@ void ExitAll(void)
 #endif
 
 	// Save XPRAM
+	log_xpram_startup("QUIT", XPRAM[BW_XPRAM_FLAGS]);
 	XPRAMExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after XPRAM\n");

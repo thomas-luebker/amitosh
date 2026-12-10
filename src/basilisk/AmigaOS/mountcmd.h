@@ -97,6 +97,30 @@ int mnt_pick_kind(const char *name, uint64_t size, const uint8_t *hdr, uint32_t 
 /* flags actually used: CDs always read-only; floppy / hard disk read-only unless MNT_F_WRITE and not MNT_F_RO */
 int mnt_effective_ro(int kind, int flags);
 
+/* ---- drag and drop from Workbench (appdrop_amiga.cpp, 0.2.1) ---- */
+enum { DROP_COPY = 0, DROP_MOUNT = 1 };
+/* A dropped file: mount it (a Mac disk or CD image) or copy it to the drop folder. hdr = the first
+   bytes of the file (IMGFMT_HDR_BYTES when it has them). Stricter than mnt_is_image: a name like
+   .img, .dsk or .hdf (Amiga hard files!) or no extension at all needs a Mac signature (Apple partition
+   map, HFS/MFS/HFS+ volume header, DiskCopy 4.2); .bin needs a raw CD sector layout (MacBinary is
+   .bin as well); .iso, .toast, .cdr, .cue, .hfv, .hfs, .dc42, .diskcopy, .dmg are always images. */
+int drop_classify(const char *name, uint64_t size, const uint8_t *hdr, uint32_t hdr_len);
+
+#define DROP_NAME_MAX	31		/* HFS file names */
+#define DROP_MAX_ITEMS	64		/* icons taken from one drop */
+#define DROP_MAX_FILES	2000		/* a dropped drawer: files and drawers in it */
+#define DROP_MAX_BYTES	(64UL * 1024 * 1024)	/* ... and bytes */
+#define DROP_MAX_DEPTH	16		/* ... and nesting */
+enum { DROP_OK = 0, DROP_TOO_MANY, DROP_TOO_BIG, DROP_TOO_DEEP };
+/* Can a drawer of this size be copied? DROP_OK or the first limit it breaks. */
+int drop_tree_verdict(uint32_t files, uint64_t bytes, int depth);
+/* The text for a verdict ("more than 2000 files", ...), "" for DROP_OK */
+const char *drop_verdict_text(int verdict);
+/* Name of the copy in the drop folder: the last part of src (a path or a name), at most
+   DROP_NAME_MAX characters with the extension kept, a leading '.' as '_' (the Mac would not show it).
+   n > 1 adds " n" before the extension ("Read Me 2.txt"). */
+void drop_name(const char *src, int n, char *out, int outsize);
+
 /* ---- RESULT lines (answers to command file verbs) ---- */
 void mnt_fmt_mount_ok(char *out, int size, int handle, int kind, int ro, int drive, const char *path);
 void mnt_fmt_error(char *out, int size, const char *verb, int code, const char *detail, const char *path);

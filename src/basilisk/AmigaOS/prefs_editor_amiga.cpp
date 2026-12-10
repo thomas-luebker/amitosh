@@ -519,7 +519,7 @@ bool PrefsEditor(void)
 
 							case MSG_ABOUT: {
 								char str[256];
-								sprintf(str, GetString(STR_ABOUT_TEXT1), VERSION_MAJOR, VERSION_MINOR);
+								sprintf(str, GetString(STR_ABOUT_TEXT1), (long)VERSION_MAJOR, (long)VERSION_MINOR);
 								strncat(str, "\n", 255);
 								strncat(str, GetString(STR_ABOUT_TEXT2), 255);
 
@@ -1115,7 +1115,7 @@ static void parse_scsi_prefs(void)
 		scsi_unit[i] = 0;
 
 		char prefs_name[16];
-		sprintf(prefs_name, "scsi%d", i);
+		sprintf(prefs_name, "scsi%ld", (long)i);
 		const char *str = PrefsFindString(prefs_name);
 		if (str)
 			sscanf(str, "%[^/]/%ld", scsi_dev[i], &scsi_unit[i]);
@@ -1129,7 +1129,7 @@ static void read_scsi_settings(void)
 {
 	for (int i=0; i<7; i++) {
 		char prefs_name[16];
-		sprintf(prefs_name, "scsi%d", i);
+		sprintf(prefs_name, "scsi%ld", (long)i);
 
 		if (strlen(scsi_dev[i])) {
 			char str[256];

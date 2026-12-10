@@ -74,7 +74,7 @@ extern "C" void vlog(const char *, ...);
 
 static void patch_idle_time(uint8 *p, uint32 size, int n = 1)
 {
-	IDLELOG("idle patch %d asked, pref %d\n", n, (int)PrefsFindBool("idlewait"));
+	IDLELOG("idle patch %ld asked, pref %ld\n", (long)n, (long)(int)PrefsFindBool("idlewait"));
 	if (!PrefsFindBool("idlewait"))
 		return;
 
@@ -90,8 +90,8 @@ static void patch_idle_time(uint8 *p, uint32 size, int n = 1)
 			*p16 = htons(M68K_NOP);
 			FlushCodeCache(pbase + base, 4);
 			mlog("PATCH idlewait: SynchIdleTime patched (place %ld)", (long)n);
-			IDLELOG("idle patch %d APPLIED\n", n);
-			D(bug("  patch %d applied\n", n));
+			IDLELOG("idle patch %ld APPLIED\n", (long)n);
+			D(bug("  patch %ld applied\n", (long)n));
 			return;
 		}
 	}
@@ -117,7 +117,7 @@ void CheckLoad(uint32 type, int16 id, uint8 *p, uint32 size)
 		const int n = hwpatch_ltlk_wait(p, size);
 		if (n)
 			FlushCodeCache(p, size);
-		mlog("PATCH ltlk 2: %d SCC wait loop(s) removed", n);
+		mlog("PATCH ltlk 2: %ld SCC wait loop(s) removed", (long)n);
 	}
 	// The System installs its own SCSI Manager with ppci -16409: put ours back
 	if (type == FOURCC('p','p','c','i') && id == -16409 && scsi_dispatch_offset
@@ -128,7 +128,18 @@ void CheckLoad(uint32 type, int16 id, uint8 *p, uint32 size)
 		WriteMacInt32(0xe54, ours);		// toolbox trap table, $A815
 	}
 
-	D(bug("vCheckLoad %c%c%c%c (%08x) ID %d, data %p, size %d\n", (char)(type >> 24), (char)((type >> 16) & 0xff), (char )((type >> 8) & 0xff), (char )(type & 0xff), type, id, p, size));
+	// Appearance Extension: its dialog filter reads a NIL window, which a real
+	// Mac survives by luck of its ROM address and Amitosh does not (PPP crash)
+	if (type == FOURCC('I','N','I','T') && id == -20233) {
+		const int n1 = hwpatch_appr_nilfilter(p, size);
+		const int n2 = hwpatch_appr_frontwindow(p, size);
+		if (n1 || n2)
+			FlushCodeCache(p, size);
+		mlog("PATCH Appearance INIT -20233: NIL window checks in the dialog filter: dialog %s, FrontWindow %s",
+			n1 ? "added" : "NOT found", n2 ? "added" : "NOT found");
+	}
+
+	D(bug("vCheckLoad %lc%lc%lc%lc (%08lx) ID %ld, data %08lx, size %ld\n", (long)(char)(type >> 24), (long)(char)((type >> 16) & 0xff), (long)(char )((type >> 8) & 0xff), (long)(char )(type & 0xff), (unsigned long)type, (long)id, (unsigned long)p, (long)size));
 	
 	if (type == FOURCC('b','o','o','t') && id == 3) {
 		D(bug(" boot 3 found\n"));

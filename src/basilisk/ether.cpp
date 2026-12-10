@@ -134,7 +134,7 @@ void EtherInit(void)
 		ether_addr[3] = udp_ip >> 16;
 		ether_addr[4] = udp_ip >> 8;
 		ether_addr[5] = udp_ip;
-		D(bug("Ethernet address %02x %02x %02x %02x %02x %02x\n", ether_addr[0], ether_addr[1], ether_addr[2], ether_addr[3], ether_addr[4], ether_addr[5]));
+		D(bug("Ethernet address %02lx %02lx %02lx %02lx %02lx %02lx\n", (unsigned long)ether_addr[0], (unsigned long)ether_addr[1], (unsigned long)ether_addr[2], (unsigned long)ether_addr[3], (unsigned long)ether_addr[4], (unsigned long)ether_addr[5]));
 
 		// Set socket options
 		int on = 1;
@@ -225,7 +225,7 @@ int16 EtherOpen(uint32 pb, uint32 dce)
 	if (r.a[0] == 0)
 		return openErr;
 	ether_data = r.a[0];
-	D(bug(" data %08x\n", ether_data));
+	D(bug(" data %08lx\n", (unsigned long)ether_data));
 
 	WriteMacInt16(ether_data + ed_DeferredTask + qType, dtQType);
 	WriteMacInt32(ether_data + ed_DeferredTask + dtAddr, ether_data + ed_Code);
@@ -261,19 +261,19 @@ int16 EtherOpen(uint32 pb, uint32 dce)
 int16 EtherControl(uint32 pb, uint32 dce)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("EtherControl %d\n", code));
+	D(bug("EtherControl %ld\n", (long)code));
 	switch (code) {
 		case 1:					// KillIO
 			return -1;
 
 		case kENetAddMulti:		// Add multicast address
-			D(bug(" AddMulti %08x%04x\n", ReadMacInt32(pb + eMultiAddr), ReadMacInt16(pb + eMultiAddr + 4)));
+			D(bug(" AddMulti %08lx%04lx\n", (unsigned long)ReadMacInt32(pb + eMultiAddr), (unsigned long)ReadMacInt16(pb + eMultiAddr + 4)));
 			if (net_open && !udp_tunnel)
 				return ether_add_multicast(pb);
 			return noErr;
 
 		case kENetDelMulti:		// Delete multicast address
-			D(bug(" DelMulti %08x%04x\n", ReadMacInt32(pb + eMultiAddr), ReadMacInt16(pb + eMultiAddr + 4)));
+			D(bug(" DelMulti %08lx%04lx\n", (unsigned long)ReadMacInt32(pb + eMultiAddr), (unsigned long)ReadMacInt16(pb + eMultiAddr + 4)));
 			if (net_open && !udp_tunnel)
 				return ether_del_multicast(pb);
 			return noErr;
@@ -281,7 +281,7 @@ int16 EtherControl(uint32 pb, uint32 dce)
 		case kENetAttachPH: {	// Attach protocol handler
 			uint16 type = ReadMacInt16(pb + eProtType);
 			uint32 handler = ReadMacInt32(pb + ePointer);
-			D(bug(" AttachPH prot %04x, handler %08x\n", type, handler));
+			D(bug(" AttachPH prot %04lx, handler %08lx\n", (unsigned long)type, (unsigned long)handler));
 			if (net_open) {
 				if (udp_tunnel) {
 					if (udp_protocols.find(type) != udp_protocols.end())
@@ -295,7 +295,7 @@ int16 EtherControl(uint32 pb, uint32 dce)
 
 		case kENetDetachPH: {	// Detach protocol handler
 			uint16 type = ReadMacInt16(pb + eProtType);
-			D(bug(" DetachPH prot %04x\n", type));
+			D(bug(" DetachPH prot %04lx\n", (unsigned long)type));
 			if (net_open) {
 				if (udp_tunnel) {
 					if (udp_protocols.erase(type) == 0)
@@ -315,7 +315,7 @@ int16 EtherControl(uint32 pb, uint32 dce)
 			// Set source address
 			uint32 hdr = ReadMacInt32(wds + 2);
 			Host2Mac_memcpy(hdr + 6, ether_addr, 6);
-			D(bug("to %08x%04x, type %04x\n", ReadMacInt32(hdr), ReadMacInt16(hdr + 4), ReadMacInt16(hdr + 12)));
+			D(bug("to %08lx%04lx, type %04lx\n", (unsigned long)ReadMacInt32(hdr), (unsigned long)ReadMacInt16(hdr + 4), (unsigned long)ReadMacInt16(hdr + 12)));
 
 			if (net_open) {
 #if SUPPORTS_UDP_TUNNEL
@@ -324,6 +324,8 @@ int16 EtherControl(uint32 pb, uint32 dce)
 					// Copy packet to buffer
 					uint8 packet[1514];
 					int len = ether_wds_to_buffer(wds, packet);
+					if (len < 14)
+						return eLenErr;
 
 					// Extract destination address
 					uint32 dest_ip;
@@ -337,7 +339,7 @@ int16 EtherControl(uint32 pb, uint32 dce)
 #if MONITOR
 					bug("Sending Ethernet packet:\n");
 					for (int i=0; i<len; i++) {
-						bug("%02x ", packet[i]);
+						bug("%02lx ", (unsigned long)packet[i]);
 					}
 					bug("\n");
 #endif
@@ -359,7 +361,7 @@ int16 EtherControl(uint32 pb, uint32 dce)
 		}
 
 		case kENetGetInfo: {	// Get device information/statistics
-			D(bug(" GetInfo buf %08x, size %d\n", ReadMacInt32(pb + ePointer), ReadMacInt16(pb + eBuffSize)));
+			D(bug(" GetInfo buf %08lx, size %ld\n", (unsigned long)ReadMacInt32(pb + ePointer), (long)ReadMacInt16(pb + eBuffSize)));
 
 			// Collect info (only ethernet address)
 			uint8 buf[18];
@@ -392,7 +394,7 @@ int16 EtherControl(uint32 pb, uint32 dce)
 
 void EtherReadPacket(uint32 &src, uint32 &dest, uint32 &len, uint32 &remaining)
 {
-	D(bug("EtherReadPacket src %08x, dest %08x, len %08x, remaining %08x\n", src, dest, len, remaining));
+	D(bug("EtherReadPacket src %08lx, dest %08lx, len %08lx, remaining %08lx\n", (unsigned long)src, (unsigned long)dest, (unsigned long)len, (unsigned long)remaining));
 	uint32 todo = len > remaining ? remaining : len;
 	Mac2Mac_memcpy(dest, src, todo);
 	src += todo;
@@ -416,7 +418,7 @@ void ether_udp_read(uint32 packet, int length, struct sockaddr_in *from)
 #if MONITOR
 	bug("Receiving Ethernet packet:\n");
 	for (int i=0; i<length; i++) {
-		bug("%02x ", ReadMacInt8(packet + i));
+		bug("%02lx ", (unsigned long)ReadMacInt8(packet + i));
 	}
 	bug("\n");
 #endif
@@ -434,7 +436,7 @@ void ether_udp_read(uint32 packet, int length, struct sockaddr_in *from)
 
 	// Copy header to RHA
 	Mac2Mac_memcpy(ether_data + ed_RHA, packet, 14);
-	D(bug(" header %08x%04x %08x%04x %04x\n", ReadMacInt32(ether_data + ed_RHA), ReadMacInt16(ether_data + ed_RHA + 4), ReadMacInt32(ether_data + ed_RHA + 6), ReadMacInt16(ether_data + ed_RHA + 10), ReadMacInt16(ether_data + ed_RHA + 12)));
+	D(bug(" header %08lx%04lx %08lx%04lx %04lx\n", (unsigned long)ReadMacInt32(ether_data + ed_RHA), (unsigned long)ReadMacInt16(ether_data + ed_RHA + 4), (unsigned long)ReadMacInt32(ether_data + ed_RHA + 6), (unsigned long)ReadMacInt16(ether_data + ed_RHA + 10), (unsigned long)ReadMacInt16(ether_data + ed_RHA + 12)));
 
 	// Call protocol handler
 	M68kRegisters r;
@@ -443,7 +445,7 @@ void ether_udp_read(uint32 packet, int length, struct sockaddr_in *from)
 	r.a[0] = packet + 14;							// Pointer to packet (Mac address, for ReadPacket)
 	r.a[3] = ether_data + ed_RHA + 14;				// Pointer behind header in RHA
 	r.a[4] = ether_data + ed_ReadPacket;			// Pointer to ReadPacket/ReadRest routines
-	D(bug(" calling protocol handler %08x, type %08x, length %08x, data %08x, rha %08x, read_packet %08x\n", handler, r.d[0], r.d[1], r.a[0], r.a[3], r.a[4]));
+	D(bug(" calling protocol handler %08lx, type %08lx, length %08lx, data %08lx, rha %08lx, read_packet %08lx\n", (unsigned long)handler, (unsigned long)r.d[0], (unsigned long)r.d[1], (unsigned long)r.a[0], (unsigned long)r.a[3], (unsigned long)r.a[4]));
 	Execute68k(handler, &r);
 }
 #endif

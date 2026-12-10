@@ -38,14 +38,17 @@
 #include "scsi.h"
 #include "video.h"
 #include "audio.h"
+#include "clknomem.h"
 #include "ether.h"
 #include "extfs.h"
 #include "emul_op.h"
+#include "boot_wait.h"
 #ifdef AMIGA
 #include "profile_amiga.h"
 #endif
 #ifdef AMIGA
 #include "agent.h"
+#include "appdrop_amiga.h"
 #endif
 
 #ifdef ENABLE_MON
@@ -133,7 +136,7 @@ static void fix_vector_16(void)
 
 void EmulOp(uint16 opcode, M68kRegisters *r)
 {
-	D(bug("EmulOp %04x\n", opcode));
+	D(bug("EmulOp %04lx\n", (unsigned long)opcode));
 	switch (opcode) {
 		case M68K_EMUL_BREAK: {				// Breakpoint
 			printf("*** Breakpoint\n");
@@ -164,6 +167,19 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 			EtherReset();
 			AudioReset();
 
+			// Special > Restart jumps back into the ROM ($0A -> here) with the
+			// registers and low memory of the running system (Mac OS 8 leaves
+			// d6 = 'rest'; $CFC = 'WLSC' makes it a warm start). The hardware
+			// set-up we skip would have set them on a real Mac. Start every boot
+			// from the state of the first one: no stale registers, low memory
+			// clear. (The Sad Mac after Restart itself came from InitMMU's PRAM
+			// reads, see READ_XPRAM2 below.)
+			for (int i = 3; i < 8; i++)
+				r->d[i] = 0;
+			for (int i = 2; i < 6; i++)
+				r->a[i] = 0;
+			Mac_memset(8, 0, 0x2000 - 8);
+
 			// Create BootGlobs at top of memory
 			Mac_memset(RAMBaseMac + RAMSize - 4096, 0, 4096);
 			uint32 boot_globs = RAMBaseMac + RAMSize - 0x1c;
@@ -187,71 +203,73 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 			break;
 		}
 
-		case M68K_EMUL_OP_CLKNOMEM: {		// Clock/PRAM operations
-			bool is_read = (r->d[1] & 0x80) != 0;
-			if ((r->d[1] & 0x78) == 0x38) {
-				// XPRAM
-				uint8 reg = (r->d[1] << 5) & 0xe0 | (r->d[1] >> 10) & 0x1f;
+		case M68K_EMUL_OP_CLKNOMEM: {		// Clock/PRAM operations (clknomem.h)
+			const clk_cmd c = clk_decode(r->d[1]);
+			const bool is_read = c.is_read;
+			const uint8 reg = c.reg;
+			uint8 v = 0;			// the byte read
+			bool got = false;
+			if (c.kind == CLK_XPRAM) {
 				if (is_read) {
-					r->d[2] = XPRAM[reg];
+					v = XPRAM[reg];
+					got = true;
 					bool localtalk = !(XPRAM[0xe0] || XPRAM[0xe1]);	// LocalTalk enabled?
 					switch (reg) {
 						case 0x08:
 							if (ROMVersion != ROM_VERSION_32)
-								r->d[2] &= 0xf8;
+								v &= 0xf8;
 							break;
 						case 0x8a:
-							r->d[2] |= 0x05;	// 32bit mode is always enabled
+							v |= 0x05;	// 32bit mode is always enabled
 							break;
 						case 0xe0:				// Disable LocalTalk (use EtherTalk instead)
 							if (localtalk)
-								r->d[2] = 0x00;
+								v = 0x00;
 							break;
 						case 0xe1:
 							if (localtalk)
-								r->d[2] = 0xf1;
+								v = 0xf1;
 							break;
 						case 0xe2:
 							if (localtalk)
-								r->d[2] = 0x00;
+								v = 0x00;
 							break;
 						case 0xe3:
 							if (localtalk)
-								r->d[2] = 0x0a;
+								v = 0x0a;
 							break;
 					}
-					D(bug("Read XPRAM %02x->%02lx\n", reg, r->d[2]));
+					D(bug("Read XPRAM %02lx->%02lx\n", (unsigned long)reg, (unsigned long)v));
 				} else {
-					D(bug("Write XPRAM %02x<-%02lx\n", reg, r->d[2] & 0xff));
+					uint8 w = r->d[2];
+					D(bug("Write XPRAM %02lx<-%02lx\n", (unsigned long)reg, (unsigned long)w));
 					if (reg == 0x8a && !TwentyFourBitAddressing)
-						r->d[2] |= 0x05;	// 32bit mode is always enabled if possible
+						w |= 0x05;	// 32bit mode is always enabled if possible
+					XPRAM[reg] = w;
+					if (reg == BW_XPRAM_FLAGS)
+						XPRAM[reg] |= BW_DYNWAIT_OFF;	// never wait for a SCSI startup disk (boot_wait.h)
+				}
+			} else if (c.kind == CLK_PRAM) {
+				// classic PRAM bytes $08-$0B and $10-$1F
+				if (is_read) {
+					v = XPRAM[reg];
+					got = true;
+					D(bug("Read XPRAM %02lx->%02lx\n", (unsigned long)reg, (unsigned long)XPRAM[reg]));
+				} else {
+					D(bug("Write PRAM %02lx<-%02lx\n", (unsigned long)reg, (unsigned long)r->d[2]));
 					XPRAM[reg] = r->d[2];
 				}
-			} else {
-				// PRAM, RTC and other clock registers
-				uint8 reg = (r->d[1] >> 2) & 0x1f;
-				if (reg >= 0x10 || (reg >= 0x08 && reg < 0x0c)) {
-					if (is_read) {
-						r->d[2] = XPRAM[reg];
-						D(bug("Read XPRAM %02x->%02x\n", reg, XPRAM[reg]));
-					} else {
-						D(bug("Write PRAM %02x<-%02lx\n", reg, r->d[2]));
-						XPRAM[reg] = r->d[2];
-					}
-				} else if (reg < 0x08 && is_read) {
-					uint32 t = TimerDateTime();
-					uint8 b = t;
-					switch (reg & 3) {
-						case 1: b = t >> 8; break;
-						case 2: b = t >> 16; break;
-						case 3: b = t >> 24; break;
-					}
-					r->d[2] = b;
-				} else
-					D(bug("RTC %s op %d, d1 %08lx d2 %08lx\n", is_read ? "read" : "write", reg, r->d[1], r->d[2]));
-			}
-			r->d[0] = 0;
-			r->d[1] = r->d[2];
+			} else if (c.kind == CLK_SECONDS && is_read) {
+				uint32 t = TimerDateTime();
+				v = t >> (8 * reg);
+				got = true;
+			} else
+				D(bug("RTC %s op %ld, d1 %08lx d2 %08lx\n", is_read ? "read" : "write", (long)reg, (unsigned long)r->d[1], (unsigned long)r->d[2]));
+			unsigned long d0 = r->d[0], d1 = r->d[1], d2 = r->d[2];
+			clk_result(ROMVersion == ROM_VERSION_32, got, v, &d0, &d1, &d2);
+			r->d[0] = d0;
+			r->d[1] = d1;
+			r->d[2] = d2;
 			break;
 		}
 
@@ -260,10 +278,23 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 			r->d[1] = XPRAM[r->d[1] & 0xff];
 			break;
 
-		case M68K_EMUL_OP_READ_XPRAM2:		// Read from XPRAM (ROM15)
+		case M68K_EMUL_OP_READ_XPRAM2: {	// Read from XPRAM (ROM15)
 			D(bug("Read XPRAM %02lx\n", r->d[0]));
+			// The routine this replaces (1 MB ROMs, e.g. Quadra 700/900 at
+			// $84000, called by InitMMU only) takes d3 = count << 16 | address
+			// and a buffer in a3, and InitMMU reads its result from that
+			// buffer, not from d0. Basilisk II left the buffer alone, so InitMMU
+			// read stack garbage for PRAM $AF (RAM disk size) and $8A (memory
+			// manager flags): zeros on the first start (Mac RAM is allocated
+			// cleared), the old run's stack after Special > Restart (a 25 MB
+			// "unreadable disk" from the ROM's RAM disk driver, odd BootGlobs
+			// flags). Answer what every first start has seen: 0 in the buffer.
+			uint32 n = (r->d[3] >> 16) & 0x7fff;
+			if (!(r->d[3] & 0x80000000) && n <= 0x100 && r->a[3] >= RAMBaseMac && r->a[3] + n <= RAMBaseMac + RAMSize)
+				Mac_memset(r->a[3], 0, n);
 			r->d[0] = XPRAM[r->d[0] & 0xff];
 			break;
+		}
 
 		case M68K_EMUL_OP_PATCH_BOOT_GLOBS:	// Patch BootGlobs at startup
 			D(bug("Patch BootGlobs\n"));
@@ -275,7 +306,7 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 
 		case M68K_EMUL_OP_FIX_BOOTSTACK:	// Set boot stack to 3/4 of RAM (7.5)
 			r->a[1] = RAMBaseMac + RAMSize * 3 / 4;
-			D(bug("Fix boot stack %08x\n", r->a[1]));
+			D(bug("Fix boot stack %08lx\n", (unsigned long)r->a[1]));
 			break;
 
 		case M68K_EMUL_OP_FIX_MEMSIZE: {	// Set correct logical and physical memory size
@@ -552,6 +583,11 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 #endif
 
 #ifdef AMIGA
+			if (appdrop_pending)		// dropped disk images and log lines wait for task time
+				appdrop_irq();
+#endif
+
+#ifdef AMIGA
 			prof_irq_run((InterruptFlags & INTFLAG_60HZ) != 0);
 			CalibRunning();
 #endif
@@ -602,6 +638,7 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 					SonyInterrupt();
 					DiskInterrupt();
 					CDROMInterrupt();
+					ExtFSInterrupt();
 				}
 				IRQ_LEAVE(INTFLAG_1HZ);
 			}

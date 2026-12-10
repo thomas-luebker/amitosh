@@ -109,7 +109,7 @@ void ADBExit(void)
 
 void ADBOp(uint8 op, uint8 *data)
 {
-	D(bug("ADBOp op %02x, data %02x %02x %02x\n", op, data[0], data[1], data[2]));
+	D(bug("ADBOp op %02lx, data %02lx %02lx %02lx\n", (unsigned long)op, (unsigned long)data[0], (unsigned long)data[1], (unsigned long)data[2]));
 
 	// ADB reset?
 	if ((op & 0x0f) == 0) {
@@ -170,7 +170,7 @@ void ADBOp(uint8 op, uint8 *data)
 					break;
 			}
 		}
-		D(bug(" mouse reg 3 %02x%02x\n", mouse_reg_3[0], mouse_reg_3[1]));
+		D(bug(" mouse reg 3 %02lx%02lx\n", (unsigned long)mouse_reg_3[0], (unsigned long)mouse_reg_3[1]));
 
 	} else if (adr == (key_reg_3[0] & 0x0f)) {
 
@@ -229,7 +229,7 @@ void ADBOp(uint8 op, uint8 *data)
 					break;
 			}
 		}
-		D(bug(" keyboard reg 3 %02x%02x\n", key_reg_3[0], key_reg_3[1]));
+		D(bug(" keyboard reg 3 %02lx%02lx\n", (unsigned long)key_reg_3[0], (unsigned long)key_reg_3[1]));
 
 	} else												// Unknown address
 		if (cmd == 3)

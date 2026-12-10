@@ -42,6 +42,8 @@ struct settings {
 	int  modeswitch;		/* the Mac may change colour depth and window size (pref "modeswitch") */
 	int  idlewait;			/* sleep while the Mac is idle (pref "idlewait", experimental) */
 	int  remote;			/* remote control from the Amiga side (pref "remote", needs agent) */
+	int  clipboard;			/* text clipboard shared with the Amiga (pref "clipboard") */
+	int  appdrop;			/* files and images dropped on the Mac window (pref "appdrop") */
 	char config[CONFIG_NAME];	/* the active configuration, "Default" = ENVARC:Amitosh_prefs */
 	int  fresh;			/* nothing was saved before: the ROM in rom[] was only found, not chosen (first-boot assistant uses its recommended defaults) */
 };

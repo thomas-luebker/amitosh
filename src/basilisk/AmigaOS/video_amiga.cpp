@@ -56,6 +56,7 @@ extern "C" void kprintf(const char *, ...);
 #endif
 #include "video.h"
 #include "agent.h"
+#include "appdrop_amiga.h"
 #include "video_logic.h"
 #include "video_direct.h"
 #include <proto/timer.h>
@@ -65,6 +66,8 @@ extern "C" void kprintf(const char *, ...);
 #include "debug.h"
 
 extern "C" volatile uint32 FlushCounts[];	// main_amiga.cpp
+extern "C" volatile uint32 FlineMacCount, FlineMacPC;	// main_amiga.cpp, asm_support.asm
+extern "C" volatile uint32 Abs4Count, Abs4Last;		// main_amiga.cpp (abs4_guard.h)
 extern uint32 aline_traps(void);			// main_amiga.cpp
 extern void TickHeartbeat(void);			// main_amiga.cpp
 extern void SuperHeartbeat(void);			// super_amiga.cpp
@@ -440,7 +443,30 @@ bool VideoInit(bool classic)
 		}
 	}
 
-	D(bug("default_display_type %d, window_width %d, window_height %d\n", default_display_type, window_width, window_height));
+	D(bug("default_display_type %ld, window_width %ld, window_height %ld\n", (long)default_display_type, (long)window_width, (long)window_height));
+
+	// A colour window on a Workbench where no Mac size fits (a 640x256 PAL Workbench):
+	// Intuition would shrink the window and only the top left part of the Mac would be
+	// seen. Take an own true colour RTG screen of the window size (or 640x480) instead.
+	if (default_display_type == DISPLAY_WINDOW && !classic && window_depth != 1 && CyberGfxBase) {
+		uint32 room_w, room_h;
+		unsigned w = window_width, h = window_height;
+		if (window_room(room_w, room_h) && (w > room_w || h > room_h) && !vl_clamp_window(&w, &h, room_w, room_h)) {
+			ULONG id = find_truecolour_mode(window_width, window_height);
+			if (id == INVALID_ID)
+				id = find_truecolour_mode(640, 480);
+			if (id != INVALID_ID) {
+				hlog("VIDEO no Mac size fits the Workbench screen (room %ldx%ld): own screen %08lx, %ldx%ld",
+					(long)room_w, (long)room_h, (long)id,
+					(long)GetCyberIDAttr(CYBRIDATTR_WIDTH, id), (long)GetCyberIDAttr(CYBRIDATTR_HEIGHT, id));
+				default_display_type = DISPLAY_SCREEN_CGFX;
+				screen_mode_id = id;
+				screen_depth = window_depth;
+			} else
+				hlog("VIDEO no Mac size fits the Workbench screen (room %ldx%ld) and no true colour screen mode: "
+					"the window shows the top left part", (long)room_w, (long)room_h);
+		}
+	}
 
 	// Construct list of supported modes
 	switch (default_display_type) {
@@ -691,6 +717,11 @@ bool Amiga_monitor_desc::video_open()
 		return false;
 	}
 	hlog("VIDEO video_open done");
+	{
+		uint32 ring, count, n, size;
+		VideoTraceWhere(&ring, &count, &n, &size);
+		hlog("VIDEO driver call trace at %08lx (%ld entries of %ld bytes), count at %08lx", ring, (long)n, (long)size, count);
+	}
 
 	return true;
 }
@@ -726,6 +757,13 @@ void VideoExit(void)
 	vector<monitor_desc *>::iterator i, end = VideoMonitors.end();
 	for (i = VideoMonitors.begin(); i != end; ++i)
 		dynamic_cast<Amiga_monitor_desc *>(*i)->video_close();
+
+	// the 15 bit lookup is shared by all drivers and outlives them: 128 KB that
+	// every quit used to leave allocated (the free memory went down at each run)
+	if (tab15) {
+		FreeVec(tab15);
+		tab15 = NULL;
+	}
 
 	if (null_pointer) {
 		FreeMem(null_pointer, 12);
@@ -972,6 +1010,16 @@ static void heartbeat_task(void)
 	hlog("HEARTBEAT exc: mac pc %08lx (guess), %lu exceptions, in_emulop %lu, rom %08lx, ram %08lx, code %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx",
 		pc, excs, (ULONG)in_emulop, (ULONG)ROMBaseMac, (ULONG)RAMBaseMac,
 		code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
+	if (Abs4Count)			// Mac OS 8.1 Setup Assistant: was a Guru 80000004 and an Amiga reboot
+		hlog("HEARTBEAT abs4: the Mac overwrote address 4 (ExecBase) %lu times, last value %lx, put back",
+			(ULONG)Abs4Count, (ULONG)Abs4Last);
+	if (FlineMacCount) {	// a Sad Mac 0000000F/0000000A starts here
+		const ULONG fpc = FlineMacPC;
+		const bool rom = fpc >= ROMBaseMac && fpc < ROMBaseMac + ROMSize;
+		hlog("HEARTBEAT fline: %lu F-line exceptions passed to the Mac, last at %08lx (%s %08lx), opcode %04lx",
+			(ULONG)FlineMacCount, fpc, rom ? "rom" : "ram", rom ? fpc - ROMBaseMac : fpc - RAMBaseMac,
+			(fpc >= RAMBaseMac && fpc < ROMBaseMac + ROMSize && !(fpc & 1)) ? (ULONG)*(const uint16 *)fpc : 0UL);
+	}
 	for (int i = 0; i < 48; i += 12)
 		hlog("HEARTBEAT stack %02ld: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx", (long)i,
 			st[i], st[i+1], st[i+2], st[i+3], st[i+4], st[i+5], st[i+6], st[i+7], st[i+8], st[i+9], st[i+10], st[i+11]);
@@ -1002,6 +1050,10 @@ static __saveds void periodic_func(void)
 	D(bug("periodic_func/%ld: IDCMP attached\n", __LINE__));
 	hlog("PRESENTER IDCMP attached (port %lx, window %lx, user port %lx)", (ULONG)win_port,
 		(ULONG)drv->the_win, (ULONG)drv->the_win->UserPort);
+
+	// Drag and drop from Workbench (pref appdrop): the window becomes an AppWindow
+	const ULONG app_mask = appdrop_open();
+	appdrop_sync(drv->the_win);
 
 	STEP(31);
 	// Start 60Hz timer for window refresh
@@ -1044,9 +1096,9 @@ static __saveds void periodic_func(void)
 			prof_video_busy(prof_now() - woke);
 		if (poll) {
 			Delay(2);
-			sig = SetSignal(0, win_mask | SIGBREAKF_CTRL_C) & (win_mask | SIGBREAKF_CTRL_C);
+			sig = SetSignal(0, win_mask | app_mask | SIGBREAKF_CTRL_C) & (win_mask | app_mask | SIGBREAKF_CTRL_C);
 		} else
-			sig = Wait(win_mask | timer_mask | SIGBREAKF_CTRL_C |
+			sig = Wait(win_mask | timer_mask | app_mask | SIGBREAKF_CTRL_C |
 				(quit_req && quit_req->UserPort ? 1L << quit_req->UserPort->mp_SigBit : 0));
 
 		woke = prof_now();
@@ -1060,6 +1112,8 @@ static __saveds void periodic_func(void)
 
 		if ((sig & timer_mask) || poll) {
 			drv->adopt_mode(win_port);	// the Mac changed depth or size
+			appdrop_sync(drv->the_win);	// a new window must take drops again
+			appdrop_title(drv->the_win);
 			const video_mode &mode = drv->monitor.get_current_mode();
 			struct EClockVal t0, t1;
 			if (TimerBase)
@@ -1141,6 +1195,9 @@ static __saveds void periodic_func(void)
 				hlog_disk_block(0);
 			}
 		}
+
+		if (sig & app_mask)
+			appdrop_messages();
 
 		if (sig & win_mask) {
 
@@ -1282,6 +1339,8 @@ static __saveds void periodic_func(void)
 	}
 	if (timer_port)
 		DeleteMsgPort(timer_port);
+
+	appdrop_close();
 
 	// Remove port from window and delete it
 	if (win_port) {
@@ -1832,6 +1891,7 @@ void driver_chunky::adopt_mode(struct MsgPort *port)
 		detach_port(the_win, port);
 	if (amitosh_alert_win == the_win)
 		amitosh_alert_win = NULL;
+	appdrop_forget(the_win);
 	CloseWindow(the_win);
 	if (the_screen)
 		CloseScreen(the_screen);
@@ -2276,7 +2336,7 @@ driver_pip::driver_pip(Amiga_monitor_desc &m, int width, int height)
 	// Set absolute mouse mode
 	ADBSetRelMouseMode(false);
 
-	D(bug("driver_pip(%d,%d)\n", width, height));
+	D(bug("driver_pip(%ld,%ld)\n", (long)width, (long)height));
 
 	// Open window
 	ULONG error = 0;

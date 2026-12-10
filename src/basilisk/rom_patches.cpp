@@ -42,6 +42,8 @@ extern "C" void mlog(const char *, ...);	// kprintf.c: these run in Mac context,
 #endif
 
 #include "rom_patches.h"
+#include "boot_wait.h"
+#include "hwpriv_patch.h"
 
 #define DEBUG 0
 #include "debug.h"
@@ -51,12 +53,16 @@ extern "C" void mlog(const char *, ...);	// kprintf.c: these run in Mac context,
 uint32 UniversalInfo;		// ROM offset of UniversalInfo
 uint32 PutScrapPatch = 0;	// Mac address of PutScrap() patch
 uint32 GetScrapPatch = 0;	// Mac address of GetScrap() patch
+uint32 ScrapPutProc = 0;	// Amitosh: Mac address of ZeroScrap() + PutScrap() for the host (clip_amiga.cpp)
+uint32 TaskTimeNM = 0;		// Amitosh: Mac address of the NMRec whose response asks the host for task time
 uint32 ROMBreakpoint = 0;	// ROM offset of breakpoint (0 = disabled, 0x2310 = CritError)
 bool PrintROMInfo = false;	// Flag: print ROM information in PatchROM()
 bool PatchHWBases = true;	// Flag: patch hardware base addresses
 
 static uint32 sony_offset;		// ROM offset of .Sony driver
 static uint32 serd_offset;		// ROM offset of SERD resource (serial drivers)
+uint32 HWPrivEDiskPatch = 0;	// ROM offset of _HWPriv selector 8 made a no-op (0: not found)
+uint32 BootWaitPatch = 0;		// ROM offset of the startup-disk wait made unconditional (0: not found)
 uint32 scsi_dispatch_offset = 0;	// ROM offset of the SCSIDispatch() replacement (rsrc_patches.cpp)
 static uint32 microseconds_offset;	// ROM offset of Microseconds() replacement routine
 static uint32 debugstr_offset;		// ROM offset of the DebugStr() no-op
@@ -795,7 +801,7 @@ static const uint8 adbop_patch[] = {	// Call ADBOp() completion procedure
 
 void InstallDrivers(uint32 pb)
 {
-	D(bug("InstallDrivers, pb %08x\n", pb));
+	D(bug("InstallDrivers, pb %08lx\n", (unsigned long)pb));
 	M68kRegisters r;
 
 	// Install Microseconds() replacement routine
@@ -1364,7 +1370,7 @@ static bool patch_rom_32(void)
 		while (*wp != 0xffff) {
 			int16 ofs = ntohs(*wp++);			// offset in decoderInfo (/4)
 			int16 lmg = ntohs(*wp++);			// address of LowMem global
-			D(bug("0x%04x\t%d\t0x%08x\n", lmg, ofs, ReadMacInt32(base + ofs*4)));
+			D(bug("0x%04lx\t%ld\t0x%08lx\n", (unsigned long)lmg, (long)ofs, (unsigned long)ReadMacInt32(base + ofs*4)));
 			
 			// Fake address only if this is not the ASC base
 			if (lmg != 0xcc0)		// decoderInfo entry 3 is SCC read
@@ -1951,6 +1957,25 @@ static bool patch_rom_32(void)
 	*wp++ = htons(0x588f);		// addq.l	#4,sp
 	*wp = htons(M68K_JMP_A0);
 
+	// Don't wait for a SCSI startup disk (boot_wait.h). Our disks never get a
+	// SCSI driver refnum, so the wait always ran into its timeout, up to 31 s
+	// before the Happy Mac. The bne.s that skips the wait becomes a bra.s.
+	BootWaitPatch = bw_find_wait(ROMBaseHost, ROMSize);
+	if (BootWaitPatch)
+		ROMBaseHost[BootWaitPatch] = 0x60;	// bne.s -> bra.s
+
+	// _HWPriv selector 8 (write-protect the RAM disk) needs an MMU: its code
+	// runs 68030 MMU instructions when MMUType is not 68040, which is an F-line
+	// exception here (Sad Mac 0000000F/0000000A after Special > Restart, when
+	// the RAM disk driver protects its memory). No MMU, nothing to protect.
+	HWPrivEDiskPatch = hwpriv_selector_code(ROMBaseHost, ROMSize, find_rom_trap(0xa098), HWPRIV_EDISK_PROTECT);
+	if (HWPrivEDiskPatch) {
+		wp = (uint16 *)(ROMBaseHost + HWPrivEDiskPatch);
+		*wp++ = htons(0x7000);		// moveq #0,d0 (noErr)
+		*wp++ = htons(M68K_RTS);
+		*wp = htons(M68K_NOP);
+	}
+
 	// Replace SCSIDispatch()
 	scsi_dispatch_offset = find_rom_trap(0xa815);
 	wp = (uint16 *)(ROMBaseHost + scsi_dispatch_offset);
@@ -1993,6 +2018,40 @@ static bool patch_rom_32(void)
 	*wp++ = htons(M68K_JMP);
 	*wp++ = htons(base >> 16);
 	*wp = htons(base & 0xffff);
+
+	// Amitosh: two small Mac routines for the host, in the unused rest of the .Sony driver
+	// (0xc08..0xcff; the patches above use 0xc00 and 0xd00, the flush blobs 0xe00).
+	// ScrapPutProc, run with Execute68k (clip_amiga.cpp): d3 = length, d4 = type, a2 = data
+	// -> ZeroScrap(); d0 = PutScrap(d3, d4, a2). The result slot of ZeroScrap is reused by PutScrap.
+	ScrapPutProc = ROMBaseMac + sony_offset + 0xc40;
+	wp = (uint16 *)(ROMBaseHost + sony_offset + 0xc40);
+	*wp++ = htons(0x598f);		// subq.l	#4,sp
+	*wp++ = htons(0xa9fc);		// _ZeroScrap
+	*wp++ = htons(0x2f03);		// move.l	d3,-(sp)	length
+	*wp++ = htons(0x2f04);		// move.l	d4,-(sp)	type
+	*wp++ = htons(0x2f0a);		// move.l	a2,-(sp)	data
+	*wp++ = htons(0xa9fe);		// _PutScrap
+	*wp++ = htons(0x201f);		// move.l	(sp)+,d0
+	*wp = htons(M68K_RTS);
+	// Task time for the host (appdrop_amiga.cpp): from interrupt level the host installs the
+	// notification record below with NMInstall (allowed at interrupt time). It asks for nothing
+	// (no mark, icon, sound or text), so the Notification Manager calls the response procedure
+	// at once, at task time, where the Memory Manager may be used:
+	//   PROCEDURE response(nmReqPtr: NMRecPtr) -> NMRemove(nmReqPtr); host channel function 20
+	const uint32 resp = ROMBaseMac + sony_offset + 0xc60;
+	wp = (uint16 *)(ROMBaseHost + sony_offset + 0xc60);
+	*wp++ = htons(0x206f);		// movea.l	4(sp),a0
+	*wp++ = htons(0x0004);
+	*wp++ = htons(0xa05f);		// _NMRemove
+	*wp++ = htons(0x7014);		// moveq	#20,d0		AGENT_FN_TASKTIME
+	*wp++ = htons(EmulOpWord(M68K_EMUL_OP_AGENT));
+	*wp++ = htons(0x205f);		// movea.l	(sp)+,a0
+	*wp++ = htons(0x588f);		// addq.l	#4,sp
+	*wp = htons(0x4ed0);		// jmp		(a0)
+	TaskTimeNM = ROMBaseMac + sony_offset + 0xc80;		// NMRec, 36 bytes
+	memset(ROMBaseHost + sony_offset + 0xc80, 0, 36);
+	WriteMacInt16(TaskTimeNM + 4, 8);		// qType = nmType
+	WriteMacInt32(TaskTimeNM + 28, resp);	// nmResp
 
 	// Look for double PACK 4 resources
 	if ((base = find_rom_resource(FOURCC('P','A','C','K'), 4)) == 0) return false;

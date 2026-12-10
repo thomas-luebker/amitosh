@@ -41,7 +41,10 @@ enum {
 	AGENT_FN_REQ_DONE   = 16,	// a0 = "OK ..." / "ERR code text", d2 = request id -> d0 = 0 or -1
 	AGENT_FN_XFER_READ  = 17,	// a1 = buffer, d1 = length, d2 = id (a PUT), d3 = fork, d4 = offset -> d0 = bytes
 	AGENT_FN_XFER_WRITE = 18,	// a0 = bytes, d1 = length, d2 = id (a GET), d3 = fork, d4 = offset -> d0 = bytes
-	AGENT_FN_SWITCH     = 19	// d1 = 0 off, 1 on, 2 ask -> d0 = switch state, -2 = pref remote is off
+	AGENT_FN_SWITCH     = 19,	// d1 = 0 off, 1 on, 2 ask -> d0 = switch state, -2 = pref remote is off
+	// Not for applications: the host's own Notification Manager response procedure (rom_patches.cpp)
+	// calls it at task time, also with the pref agent off (drag and drop, appdrop_amiga.cpp)
+	AGENT_FN_TASKTIME   = 20	// -> d0 = 0
 };
 
 #define AGENT_MAGIC   0x414d4954UL	// 'AMIT'

@@ -208,6 +208,7 @@ Emu68 print a register dump, about 19 ms per call in the tester's 0.1.19 log, ag
 | 17 | read the Amiga file of a PUT | a1 = buffer, d1 = length, d2 = id, d3 = fork (0 data, 1 resource, 2 Finder info), d4 = offset | d0 = bytes, negative error |
 | 18 | write the Amiga file of a GET | a0 = bytes, d1, d2, d3, d4 as above (offset 0 creates) | d0 = bytes, negative error |
 | 19 | remote control switch | d1 = 0 off, 1 on, 2 ask | d0 = state, -2 = pref `remote` is off |
+| 20 | task time (0.2.1, not for applications) | | d0 = 0. Called by the host's own Notification Manager response procedure (`TaskTimeNM`, rom_patches.cpp) so that drag and drop can mount images at Mac task time; works with pref `agent` off. See "Drag and drop" below |
 
 Mac code never names an Amiga path in 15..18: it only holds the id of a transfer that the Amiga side asked for.
 
@@ -218,6 +219,25 @@ Mac disk drivers are not up yet or ran out of memory). Function 10 gives the tex
 
 Only d0..d4 are changed (d0..d2 by the functions above). Pure parts of 12 and 13 (`lt_push`, `lt_fetch`, `lt_text_tail` in
 `mountcmd.cpp`) are covered by `tests/agent_tail_test.c`, fed with the real `RESULT` formats. The 68k code must not execute the opcode unless the marker is present.
+
+### Drag and drop and the clipboard (0.2.1, untested)
+
+Not part of Amitosh Control, but they write to the same Mac log, so they show up in the Agent tab:
+
+* **Drag and drop** (pref `appdrop`, default on; `appdrop_amiga.cpp`): icons dropped from Workbench on the Mac
+  window (window mode only: Workbench takes drops on its own screen only). A Mac disk or CD image
+  (`drop_classify` in mountcmd.cpp: `.iso .toast .cdr .cue .hfv .hfs .dc42 .diskcopy .dmg` always; `.img .dsk
+  .hdf ...` or no extension only with a Mac signature; `.bin` only with raw CD sectors) is mounted read-only where
+  it is, as with function 7, and answered with the usual `RESULT MOUNT` line. Anything else is copied by the
+  process "Amitosh drop" into the drop folder (pref `dropdir`; default `Dropped` in the shared drawer, which the Mac
+  sees as the folder "Dropped" on the volume "Amiga"); a drawer only up to 2000 entries, 64 MB and 16 levels
+  (else refused), icons (`.info`) left out, names cut to 31 characters. Lines start with `DROP:`. The window title
+  shows what happens. Mounting needs the Mac Memory Manager, which the 60 Hz interrupt must not use, so the
+  interrupt installs a notification record that asks for nothing visible (`NMInstall` is allowed at interrupt
+  time); its response procedure runs at task time and calls function 20.
+* **Clipboard** (pref `clipboard`, default on; `clip_amiga.cpp`, pure parts `cliptext.h`): Mac `TEXT` <->
+  clipboard.device unit 0 FTXT, Mac Roman <-> ISO-8859-1 (pref `noclipconversion` keeps the characters), CR <-> LF,
+  256 KB at most. Logged in the host log as `CLIP ...` lines only.
 
 ### The host marker (a file, not memory)
 

@@ -66,6 +66,9 @@ prefs_desc common_prefs_items[] = {
 	{"hostreply", TYPE_STRING, false, "remote control reply files, \".<id>\" is appended (default RAM:Amitosh-Reply)"},
 	{"nosound", TYPE_BOOLEAN, false,  "don't enable sound output"},
 	{"noclipconversion", TYPE_BOOLEAN, false, "don't convert clipboard contents"},
+	{"clipboard", TYPE_BOOLEAN, false, "text clipboard shared between the Mac and the Amiga (clipboard.device unit 0)"},
+	{"appdrop", TYPE_BOOLEAN, false,  "files and disk images dropped from Workbench onto the Mac window (window mode)"},
+	{"dropdir", TYPE_STRING, false,   "drawer for files dropped on the Mac window (default: Dropped in the shared drawer)"},
 	{"nogui", TYPE_BOOLEAN, false,    "disable GUI"},
 	{"gadtools", TYPE_BOOLEAN, false, "use the GadTools settings window even if MUI is installed"},
 	{"assistant", TYPE_BOOLEAN, false, "run the first-boot assistant"},
@@ -127,6 +130,8 @@ void AddPrefsDefaults(void)
 	PrefsAddBool("remote", false);
 	PrefsAddBool("nosound", false);
 	PrefsAddBool("noclipconversion", false);
+	PrefsAddBool("clipboard", true);
+	PrefsAddBool("appdrop", true);
 	PrefsAddBool("nogui", false);
 	PrefsAddBool("gadtools", false);
 	PrefsAddBool("assistant", false);

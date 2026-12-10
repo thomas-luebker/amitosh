@@ -80,6 +80,7 @@ static int nvols = 0;
 static ULONG snap_ticks = 0;			// when the list was taken (50 Hz), 0 = never
 static ULONG snap_sig = 0;				// checksum of the list, to see changes
 static time_t vols_mtime = 0;			// modification date of the root: bumped when the list changes
+static ULONG vols_gen = 0;				// counts those bumps
 
 static ULONG ticks_now(void)
 {
@@ -256,6 +257,7 @@ static void vols_refresh(bool force = false)
 	if (sig != snap_sig || vols_mtime == 0) {
 		time_t t = time(NULL);
 		vols_mtime = t > vols_mtime ? t : vols_mtime + 1;
+		vols_gen++;
 		snap_sig = sig;
 	}
 }
@@ -317,6 +319,19 @@ static void root_stat(struct stat *st)
 	struct stat s2;
 	if (shared_dir[0] && ::stat(shared_dir, &s2) == 0 && s2.st_mtime > t)
 		t = s2.st_mtime;
+	// The date must move on whenever the volume list changes, or the Finder does not
+	// look again. time() and the drawer's date need not agree (seen: the Shared
+	// drawer an hour ahead of time(), which hid every bump), so step past the last
+	// date reported, and never report an earlier one.
+	static time_t last_t = 0;
+	static ULONG seen_gen = 0;
+	if (vols_gen != seen_gen) {
+		seen_gen = vols_gen;
+		if (t <= last_t)
+			t = last_t + 1;
+	} else if (t < last_t)
+		t = last_t;
+	last_t = t;
 	st->st_mtime = st->st_atime = st->st_ctime = t;
 }
 

@@ -68,7 +68,7 @@ void AudioReset(void)
 
 static int32 AudioGetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 {
-	D(bug(" AudioGetInfo %c%c%c%c, infoPtr %08lx, source ID %08lx\n", selector >> 24, (selector >> 16) & 0xff, (selector >> 8) & 0xff, selector & 0xff, infoPtr, sourceID));
+	D(bug(" AudioGetInfo %lc%lc%lc%lc, infoPtr %08lx, source ID %08lx\n", (long)(selector >> 24), (long)((selector >> 16) & 0xff), (long)((selector >> 8) & 0xff), (long)(selector & 0xff), infoPtr, sourceID));
 	M68kRegisters r;
 
 	switch (selector) {
@@ -183,7 +183,7 @@ static int32 AudioGetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 
 static int32 AudioSetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 {
-	D(bug(" AudioSetInfo %c%c%c%c, infoPtr %08lx, source ID %08lx\n", selector >> 24, (selector >> 16) & 0xff, (selector >> 8) & 0xff, selector & 0xff, infoPtr, sourceID));
+	D(bug(" AudioSetInfo %lc%lc%lc%lc, infoPtr %08lx, source ID %08lx\n", (long)(selector >> 24), (long)((selector >> 16) & 0xff), (long)((selector >> 8) & 0xff), (long)(selector & 0xff), infoPtr, sourceID));
 	M68kRegisters r;
 
 	switch (selector) {
@@ -271,7 +271,7 @@ static int32 AudioSetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 
 int32 AudioDispatch(uint32 params, uint32 globals)
 {
-	D(bug("AudioDispatch params %08lx (size %d), what %d\n", params, ReadMacInt8(params + cp_paramSize), (int16)ReadMacInt16(params + cp_what)));
+	D(bug("AudioDispatch params %08lx (size %ld), what %ld\n", params, (long)ReadMacInt8(params + cp_paramSize), (long)(int16)ReadMacInt16(params + cp_what)));
 	M68kRegisters r;
 	uint32 p = params + cp_params;
 	int16 selector = (int16)ReadMacInt16(params + cp_what);
@@ -491,7 +491,7 @@ adat_error:	printf("FATAL: audio component data block initialization error\n");
 			return AudioSetInfo(ReadMacInt32(p), ReadMacInt32(p + 4), ReadMacInt32(p + 8));
 
 		case kSoundComponentStartSourceSelect:
-			D(bug(" StartSource count %d\n", ReadMacInt16(p + 4)));
+			D(bug(" StartSource count %ld\n", (long)ReadMacInt16(p + 4)));
 			D(bug(" starting Apple Mixer\n"));
 			r.d[0] = ReadMacInt16(p + 4);
 			r.a[0] = ReadMacInt32(p);
@@ -563,7 +563,7 @@ int16 SoundInPrime(uint32 pb, uint32 dce)
 int16 SoundInControl(uint32 pb, uint32 dce)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("SoundInControl %d\n", code));
+	D(bug("SoundInControl %ld\n", (long)code));
 
 	if (code == 1) {
 		D(bug(" SoundInKillIO\n"));
@@ -576,7 +576,7 @@ int16 SoundInControl(uint32 pb, uint32 dce)
 
 	uint32 *param = (uint32 *)Mac2HostAddr(pb + csParam);
 	uint32 selector = param[0];
-	D(bug(" selector %c%c%c%c\n", selector >> 24, selector >> 16, selector >> 8, selector));
+	D(bug(" selector %lc%lc%lc%lc\n", (long)(selector >> 24), (long)(selector >> 16), (long)(selector >> 8), (long)selector));
 
 	switch (selector) {
 		default:
@@ -592,13 +592,13 @@ int16 SoundInControl(uint32 pb, uint32 dce)
 int16 SoundInStatus(uint32 pb, uint32 dce)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("SoundInStatus %d\n", code));
+	D(bug("SoundInStatus %ld\n", (long)code));
 	if (code != 2)
 		return -231;	// siUnknownInfoType
 
 	uint32 *param = (uint32 *)Mac2HostAddr(pb + csParam);
 	uint32 selector = param[0];
-	D(bug(" selector %c%c%c%c\n", selector >> 24, selector >> 16, selector >> 8, selector));
+	D(bug(" selector %lc%lc%lc%lc\n", (long)(selector >> 24), (long)(selector >> 16), (long)(selector >> 8), (long)selector));
 	switch (selector) {
 #if 0
 		case siDeviceName: {

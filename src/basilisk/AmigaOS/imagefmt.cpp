@@ -364,6 +364,20 @@ int imgfmt_pm_is_hfs(const uint8_t *e, uint32_t block, uint64_t *start, uint64_t
 
 int imgfmt_find_hfs(imgfmt_read_fn rd, void *ctx, uint64_t *start, uint64_t *len)
 {
+	return imgfmt_find_hfs_n(rd, ctx, 0, start, len);
+}
+
+int imgfmt_count_hfs(imgfmt_read_fn rd, void *ctx)
+{
+	uint64_t s, l;
+	int n = 0;
+	while (n < IMGFMT_MAX_HFS && imgfmt_find_hfs_n(rd, ctx, n, &s, &l))
+		n++;
+	return n;
+}
+
+int imgfmt_find_hfs_n(imgfmt_read_fn rd, void *ctx, int index, uint64_t *start, uint64_t *len)
+{
 	uint8_t blk[512];
 	uint32_t bs = 0;
 	int i;
@@ -383,7 +397,7 @@ int imgfmt_find_hfs(imgfmt_read_fn rd, void *ctx, uint64_t *start, uint64_t *len
 			if (!pow2_block(bs))
 				bs = 512;
 		}
-		if (imgfmt_pm_is_hfs(blk, bs, start, len))
+		if (imgfmt_pm_is_hfs(blk, bs, start, len) && index-- == 0)
 			return 1;
 	}
 	return 0;

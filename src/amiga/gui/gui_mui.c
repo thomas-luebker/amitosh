@@ -39,7 +39,7 @@ enum { ID_START = 1, ID_SAVE, ID_ABOUT, ID_ABOUTMUI, ID_MUIPREFS, ID_NEWDISK, ID
 static Object *app, *win;
 
 /* Fields that a configuration switch has to reload */
-static Object *k_modesw, *k_idle, *k_remote, *k_agent, *s_rom, *s_floppy, *s_shared, *c_memory, *c_sound, *b_ahi, *t_ahi, *t_rom, *l_disks, *b_remove, *b_up, *b_cfgdel, *b_useshared, *b_alldrives;
+static Object *k_modesw, *k_idle, *k_remote, *k_agent, *k_clip, *k_drop, *s_rom, *s_floppy, *s_shared, *c_memory, *c_sound, *b_ahi, *t_ahi, *t_rom, *l_disks, *b_remove, *b_up, *b_cfgdel, *b_useshared, *b_alldrives;
 static char verdict[120];
 static char shared_path[PATHLEN];
 static struct cfglist cfgs;
@@ -373,6 +373,8 @@ static void reload(const struct settings *s)
 	SetAttrs(k_modesw, MUIA_Selected, s->modeswitch != 0, TAG_END);
 	SetAttrs(k_idle, MUIA_Selected, s->idlewait != 0, TAG_END);
 	SetAttrs(k_remote, MUIA_Selected, s->remote != 0, TAG_END);
+	SetAttrs(k_clip, MUIA_Selected, s->clipboard != 0, TAG_END);
+	SetAttrs(k_drop, MUIA_Selected, s->appdrop != 0, TAG_END);
 	fill_list(l_disks, s, 0);
 	rom_verdict(s->rom, verdict, sizeof(verdict));
 	SetAttrs(t_rom, MUIA_Text_Contents, (ULONG)verdict, TAG_END);
@@ -468,6 +470,8 @@ int gui_mui(struct settings *s, save_func save)
 	k_modesw = check("Mode switching", s->modeswitch, "Lets the Monitors control panel change colours and, in a window, the size");
 	k_idle = check("Sleep when idle", s->idlewait, "Gives the CPU back to the Amiga while the Mac has nothing to do. Experimental");
 	k_remote = check("Remote control", s->remote, "Lets programs on the Amiga side control the Mac. Needs the Mac helper channel");
+	k_clip = check("Clipboard", s->clipboard, "Text copied on the Mac can be pasted on the Amiga, and the other way round");
+	k_drop = check("Drop files on the Mac window", s->appdrop, "Icons dropped from Workbench on the Mac window: disk images are mounted, other files are copied to the folder Dropped on the Mac volume Amiga. Window mode only");
 	t_rom = MUI_NewObject(MUIC_Text, TextFrame,
 		MUIA_Text_Contents, (ULONG)verdict,
 		MUIA_Text_SetMin, FALSE, TAG_END);
@@ -562,6 +566,8 @@ int gui_mui(struct settings *s, save_func save)
 				TAG_END),
 			MUIA_Group_Child, (ULONG)Label2(""), MUIA_Group_Child, (ULONG)line("Lets Amitosh Control in the Mac talk to the Amiga. Mac programs run without it.", "\33l"),
 			MUIA_Group_Child, (ULONG)Label1("Remote control"), MUIA_Group_Child, (ULONG)left_aligned(k_remote),
+			MUIA_Group_Child, (ULONG)Label1("Clipboard"), MUIA_Group_Child, (ULONG)left_aligned(k_clip),
+			MUIA_Group_Child, (ULONG)Label1("Drop files on the Mac window"), MUIA_Group_Child, (ULONG)left_aligned(k_drop),
 			TAG_END),
 		MUIA_Group_Child, (ULONG)MUI_NewObject(MUIC_Rectangle, TAG_END),
 		TAG_END);
@@ -723,6 +729,10 @@ int gui_mui(struct settings *s, save_func save)
 		s->idlewait = selected != 0;
 		GetAttr(MUIA_Selected, k_remote, &selected);
 		s->remote = selected != 0;
+		GetAttr(MUIA_Selected, k_clip, &selected);
+		s->clipboard = selected != 0;
+		GetAttr(MUIA_Selected, k_drop, &selected);
+		s->appdrop = selected != 0;
 
 		/* menu items report their UserData as a return ID */
 		switch (id) {
@@ -882,7 +892,7 @@ int gui_mui(struct settings *s, save_func save)
 					fill_list(l_disks, s, disk_move_up(s, active));
 				break;
 			case ID_ABOUT:
-				say("\033cAmitosh 0.2.0\nMacintosh 68k for AmigaOS 3.x\n\n"
+				say("\033cAmitosh 0.2.1\nMacintosh 68k for AmigaOS 3.x\n\n"
 					"Based on Basilisk II and ShapeShifter\nby Christian Bauer and others.\n"
 					"GNU General Public License.");
 				break;

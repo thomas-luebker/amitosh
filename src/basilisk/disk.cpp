@@ -73,10 +73,10 @@ const uint8 DiskIcon[258] = {
 
 // Struct for each drive
 struct disk_drive_info {
-	disk_drive_info() : num(0), fh(NULL), start_byte(0), num_blocks(0), to_be_mounted(false), read_only(false), dynamic(false), status(0) {}
-	disk_drive_info(void *fh_, bool ro) : num(0), fh(fh_), start_byte(0), num_blocks(0), to_be_mounted(false), read_only(ro), dynamic(false), status(0) {}
+	disk_drive_info() : num(0), fh(NULL), start_byte(0), num_blocks(0), to_be_mounted(false), read_only(false), dynamic(false), status(0), part(0) {}
+	disk_drive_info(void *fh_, bool ro) : num(0), fh(fh_), start_byte(0), num_blocks(0), to_be_mounted(false), read_only(ro), dynamic(false), status(0), part(0) {}
 
-	void close_fh(void) { Sys_close(fh); }
+	void close_fh(void) { if (part == 0) Sys_close(fh); }	// the other partitions share the handle
 
 	int num;			// Drive number
 	void *fh;			// File handle
@@ -86,6 +86,7 @@ struct disk_drive_info {
 	bool read_only;		// Flag: force write protection
 	bool dynamic;		// Flag: slot for images attached at run time (DiskAttach), never polled
 	uint32 status;		// Mac address of drive status record
+	int part;			// which Apple_HFS partition of the image (0 = the first; it owns fh)
 };
 
 // List of drives handled by this driver
@@ -122,23 +123,46 @@ static drive_vec::iterator get_drive_info(int num)
  *  (0 = no partition map or HFS partition found, assume flat disk image)
  */
 
-static int read_cb(void *ctx, void *buf, uint64 offset, uint32 len)
+static int read_cb(void *ctx, void *buf, uint64_t offset, uint32_t len)
 {
 	return (int)Sys_read(ctx, buf, offset, len);
 }
 
-static void find_hfs_partition(disk_drive_info &info)
+// false: this entry is a further partition (part > 0) that the image does not have
+static bool find_hfs_partition(disk_drive_info &info)
 {
 	info.start_byte = 0;
 	info.num_blocks = 0;
 
 	// The partition map may use 512 or 2048 byte blocks (hybrid ISOs, Toast images)
 	uint64 start, len;
-	if (imgfmt_find_hfs(read_cb, info.fh, &start, &len)) {
+	if (imgfmt_find_hfs_n(read_cb, info.fh, info.part, &start, &len)) {
 		info.start_byte = (loff_t)start;
 		info.num_blocks = (uint32)(len >> 9);	// in 512 byte blocks
-		D(bug(" HFS partition found at %d, %d blocks\n", (int)start, info.num_blocks));
+		D(bug(" HFS partition found at %ld, %ld blocks\n", (long)(int)start, (long)info.num_blocks));
+		return true;
 	}
+	if (info.part > 0)
+		return false;
+	info.num_blocks = uint32(SysGetFileSize(info.fh) / 512);	// flat volume, or no HFS partition
+	return true;
+}
+
+// Several Apple_HFS partitions in one image: the first is the entry itself, every further one
+// gets its own drive (same file handle, its own start). Number of partitions, 1 = just this one.
+static int hfs_partitions(void *fh)
+{
+	int n = imgfmt_count_hfs(read_cb, fh);
+	return n > 1 ? n : 1;
+}
+
+static int entries_of(void *fh)
+{
+	int n = 0;
+	for (size_t i = 0; i < drives.size(); i++)
+		if (drives[i].fh == fh)
+			n++;
+	return n;
 }
 
 
@@ -183,7 +207,8 @@ void DiskExit(void)
 {
 	drive_vec::iterator info, end = drives.end();
 	for (info = drives.begin(); info != end; ++info)
-		info->close_fh();
+		if (info->fh)
+			info->close_fh();
 	drives.clear();
 }
 
@@ -194,24 +219,26 @@ void DiskExit(void)
 
 bool DiskMountVolume(void *fh)
 {
-	drive_vec::iterator info = drives.begin(), end = drives.end();
-	while (info != end && info->fh != fh)
-		++info;
-	if (info != end) {
+	bool found = false;
+	drive_vec::iterator info, end = drives.end();
+	for (info = drives.begin(); info != end; ++info) {
+		if (info->fh != fh || !fh)
+			continue;
+		found = true;		// every partition of the image (each its own drive)
+		if (info->part > 0 && ReadMacInt8(info->status + dsDiskInPlace))
+			continue;		// already there
 		if (SysIsDiskInserted(info->fh)) {
+			if (!find_hfs_partition(*info))
+				continue;
 			info->read_only = SysIsReadOnly(info->fh);
 			WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
 			WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0xff : 0);
-			find_hfs_partition(*info);
-			if (info->start_byte == 0)
-				info->num_blocks = uint32(SysGetFileSize(info->fh) / 512);
 			WriteMacInt16(info->status + dsDriveSize, info->num_blocks & 0xffff);
 			WriteMacInt16(info->status + dsDriveS1, info->num_blocks >> 16);
 			info->to_be_mounted = true;
 		}
-		return true;
-	} else
-		return false;
+	}
+	return found;
 }
 
 
@@ -227,7 +254,8 @@ static void mount_mountable_volumes(void)
 
 		// Disk in drive? (run-time images are only mounted by DiskAttach: an ejected
 		// image file would otherwise be "inserted" again a second later)
-		if (!info->dynamic && !ReadMacInt8(info->status + dsDiskInPlace)) {
+		// (further partitions come in with the first)
+		if (!info->dynamic && info->part == 0 && !ReadMacInt8(info->status + dsDiskInPlace)) {
 
 			// No, check if disk was inserted
 			if (SysIsDiskInserted(info->fh))
@@ -236,7 +264,7 @@ static void mount_mountable_volumes(void)
 
 		// Mount disk if flagged
 		if (info->to_be_mounted) {
-			D(bug(" mounting drive %d\n", info->num));
+			D(bug(" mounting drive %ld\n", (long)info->num));
 			M68kRegisters r;
 			r.d[0] = info->num;
 			r.a[0] = 7;	// diskEvent
@@ -259,6 +287,19 @@ int16 DiskOpen(uint32 pb, uint32 dce)
 	WriteMacInt32(dce + dCtlPosition, 0);
 	acc_run_called = false;
 	driver_open = true;
+
+	// One more drive for every further HFS partition of an image (once: DiskOpen may run again)
+	size_t n0 = drives.size();
+	for (size_t i = 0; i < n0; i++) {
+		if (!drives[i].fh || drives[i].part != 0 || drives[i].dynamic || entries_of(drives[i].fh) > 1)
+			continue;
+		int parts = hfs_partitions(drives[i].fh);
+		for (int k = 1; k < parts; k++) {
+			disk_drive_info d(drives[i].fh, drives[i].read_only);
+			d.part = k;
+			drives.push_back(d);
+		}
+	}
 
 	// Install drives
 	drive_vec::iterator info, end = drives.end();
@@ -289,20 +330,21 @@ int16 DiskOpen(uint32 pb, uint32 dce)
 				WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
 				disk_in_place = true;
 			}
+			if (disk_in_place && !find_hfs_partition(*info)) {
+				WriteMacInt8(info->status + dsDiskInPlace, 0);	// that partition is gone
+				disk_in_place = false;
+			}
 			if (disk_in_place) {
 				D(bug(" disk inserted\n"));
 				WriteMacInt8(info->status + dsWriteProt, info->read_only ? 0x80 : 0);
-				find_hfs_partition(*info);
-				if (info->start_byte == 0)
-					info->num_blocks = uint32(SysGetFileSize(info->fh) / 512);
 				info->to_be_mounted = true;
 			}
-			D(bug(" %d blocks\n", info->num_blocks));
+			D(bug(" %ld blocks\n", (long)info->num_blocks));
 			WriteMacInt16(info->status + dsDriveSize, info->num_blocks & 0xffff);
 			WriteMacInt16(info->status + dsDriveS1, info->num_blocks >> 16);
 
 			// Add drive to drive queue
-			D(bug(" adding drive %d\n", info->num));
+			D(bug(" adding drive %ld\n", (long)info->num));
 			r.d[0] = (info->num << 16) | (DiskRefNum & 0xffff);
 			r.a[0] = info->status + dsQLink;
 			Execute68kTrap(0xa04e, &r);	// AddDrive()
@@ -368,7 +410,7 @@ int16 DiskPrime(uint32 pb, uint32 dce)
 int16 DiskControl(uint32 pb, uint32 dce)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("DiskControl %d\n", code));
+	D(bug("DiskControl %ld\n", (long)code));
 
 	// General codes
 	switch (code) {
@@ -451,13 +493,13 @@ int16 DiskStatus(uint32 pb, uint32 dce)
 {
 	drive_vec::iterator info = get_drive_info(ReadMacInt16(pb + ioVRefNum));
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("DiskStatus %d\n", code));
+	D(bug("DiskStatus %ld\n", (long)code));
 
 	// General codes (we can get these even if the drive was invalid)
 	switch (code) {
 		case 43: {	// Driver gestalt
 			uint32 sel = ReadMacInt32(pb + csParam);
-			D(bug(" driver gestalt %c%c%c%c\n", sel >> 24, sel >> 16,  sel >> 8, sel));
+			D(bug(" driver gestalt %lc%lc%lc%lc\n", (long)(sel >> 24), (long)(sel >> 16),  (long)(sel >> 8), (long)sel));
 			switch (sel) {
 				case FOURCC('v','e','r','s'):	// Version
 					WriteMacInt32(pb + csParam + 4, 0x01008000);
@@ -559,13 +601,41 @@ void DiskInterrupt(void)
  *  the next DiskAttach().
  */
 
+// The entry of the image's first partition (the one the host channel knows)
 static drive_vec::iterator find_by_fh(void *fh)
 {
 	drive_vec::iterator info, end = drives.end();
 	for (info = drives.begin(); info != end; ++info)
-		if (info->fh == fh)
+		if (info->fh == fh && info->part == 0)
 			return info;
 	return end;
+}
+
+// A free run-time slot (index into drives), a new one added to the drive queue if needed; -1 = no memory
+static int dynamic_slot(void)
+{
+	for (size_t i = 0; i < drives.size(); i++)
+		if (drives[i].dynamic && drives[i].fh == NULL)
+			return (int)i;
+
+	disk_drive_info d;
+	d.dynamic = true;
+	d.num = FindFreeDriveNumber(1);
+
+	M68kRegisters r;
+	r.d[0] = SIZEOF_DrvSts;
+	Execute68kTrap(0xa71e, &r);		// NewPtrSysClear()
+	if (r.a[0] == 0)
+		return -1;
+	d.status = r.a[0];
+	WriteMacInt16(d.status + dsQType, hard20);
+	WriteMacInt8(d.status + dsInstalled, 1);
+	drives.push_back(d);
+
+	r.d[0] = (d.num << 16) | (DiskRefNum & 0xffff);
+	r.a[0] = d.status + dsQLink;
+	Execute68kTrap(0xa04e, &r);		// AddDrive()
+	return (int)drives.size() - 1;
 }
 
 int DiskAttach(void *fh)
@@ -573,35 +643,19 @@ int DiskAttach(void *fh)
 	if (!driver_open || !fh)
 		return 0;
 
-	drive_vec::iterator info, end = drives.end();
-	for (info = drives.begin(); info != end; ++info)
-		if (info->dynamic && info->fh == NULL)
-			break;
-
-	if (info == end) {
-		disk_drive_info d;
-		d.dynamic = true;
-		d.num = FindFreeDriveNumber(1);
-
-		M68kRegisters r;
-		r.d[0] = SIZEOF_DrvSts;
-		Execute68kTrap(0xa71e, &r);		// NewPtrSysClear()
-		if (r.a[0] == 0)
-			return 0;
-		d.status = r.a[0];
-		WriteMacInt16(d.status + dsQType, hard20);
-		WriteMacInt8(d.status + dsInstalled, 1);
-		drives.push_back(d);
-		info = drives.end() - 1;
-
-		r.d[0] = (info->num << 16) | (DiskRefNum & 0xffff);
-		r.a[0] = info->status + dsQLink;
-		Execute68kTrap(0xa04e, &r);		// AddDrive()
+	int parts = hfs_partitions(fh);
+	for (int k = 0; k < parts; k++) {
+		int i = dynamic_slot();
+		if (i < 0) {
+			if (k == 0)
+				return 0;
+			break;				// no memory for a further partition: the first ones still mount
+		}
+		drives[i].fh = fh;
+		drives[i].part = k;
+		drives[i].to_be_mounted = false;
 	}
-
-	info->fh = fh;
-	info->to_be_mounted = false;
-	return DiskMountVolume(fh) ? 1 : 0;		// finds the HFS partition, flags the disk for mounting
+	return DiskMountVolume(fh) ? 1 : 0;		// finds the HFS partitions, flags them for mounting
 }
 
 int DiskDrive(void *fh)
@@ -610,12 +664,29 @@ int DiskDrive(void *fh)
 	return info == drives.end() ? 0 : info->num;
 }
 
+int DiskDrives(void *fh, int *nums, int max)
+{
+	int n = 0;
+	for (size_t i = 0; i < drives.size() && n < max; i++)
+		if (fh && drives[i].fh == fh)
+			nums[n++] = drives[i].num;
+	return n;
+}
+
+// dsDiskInPlace of the image: the highest of its partitions (the image stays while one is in)
 int DiskState(void *fh)
 {
 	drive_vec::iterator info = find_by_fh(fh);
 	if (info == drives.end() || !info->status)
 		return -1;
-	return ReadMacInt8(info->status + dsDiskInPlace);
+	int st = 0;
+	for (size_t i = 0; i < drives.size(); i++)
+		if (drives[i].fh == fh && drives[i].status) {
+			int s = ReadMacInt8(drives[i].status + dsDiskInPlace);
+			if (s > st)
+				st = s;
+		}
+	return st;
 }
 
 void DiskDetach(void *fh, bool force)
@@ -623,10 +694,18 @@ void DiskDetach(void *fh, bool force)
 	drive_vec::iterator info = find_by_fh(fh);
 	if (info == drives.end() || !info->dynamic)
 		return;
-	if (ReadMacInt8(info->status + dsDiskInPlace) != 0 && !force)
+	if (DiskState(fh) != 0 && !force)
 		return;
-	WriteMacInt8(info->status + dsDiskInPlace, 0);
-	info->to_be_mounted = false;
+	for (size_t i = 0; i < drives.size(); i++) {
+		disk_drive_info &d = drives[i];
+		if (d.fh != fh || !d.dynamic)
+			continue;
+		WriteMacInt8(d.status + dsDiskInPlace, 0);
+		d.to_be_mounted = false;
+		if (d.part != 0)
+			d.fh = NULL;		// the handle is closed once, by the first partition below
+	}
+	info = find_by_fh(fh);
 	info->close_fh();
 	info->fh = NULL;
 }

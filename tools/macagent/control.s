@@ -160,7 +160,7 @@ V_TAILOFS	equ -$1372		; bytes the host has written to the log file
 V_TAILSEQ	equ -$1376		; lines the host has logged since the start (changes when a line arrives)
 V_REMOTE	equ -$137A		; .w remote control switch: 1 on, 0 off, -1 not allowed by the Amiga side
 V_MCLKT		equ -$1380		; ticks (EventRecord.when) of the last click on a list row
-V_MCLKR		equ -$1382		; .w that row + 1 (0 = none): a second click in time is a double-click
+V_MCLKR		equ -$1382		; .w that row + 1 (0 = none, -1 = list just changed): a second click in time is a double-click
 V_LOW		equ -$1382		; lowest variable
 V_HIGH		equ -$100
 
@@ -3519,6 +3519,16 @@ mnt_click_body:				; a click in the page of the Mount tab (d5 = v, d6 = h; butto
 mnt_list_click:				; d3.w = row of the list
 	movem.l	d2-d6/a3-a4,-(sp)
 	move.l	V_MNT(a5),a3
+	; the click that completes a double-click which opened this list lands on
+	; a row of the new list: ignore it (V_MCLKR = -1 after a list change)
+	cmp.w	#-1,V_MCLKR(a5)
+	bne.s	.live
+	clr.w	V_MCLKR(a5)
+	move.l	V_EV+6(a5),d1		; EventRecord.when
+	sub.l	V_MCLKT(a5),d1
+	cmp.l	$2F0.w,d1		; DoubleTime (ticks)
+	bls	.x
+.live
 	moveq	#0,d4
 	tst.b	M_DIR(a3)
 	beq.s	.nu
@@ -3586,7 +3596,8 @@ mnt_list_click:				; d3.w = row of the list
 	bsr	copy_cstr
 	clr.b	M_SEL(a3)
 	clr.w	V_MTOP(a5)
-	clr.w	V_MCLKR(a5)
+	move.l	V_EV+6(a5),V_MCLKT(a5)	; a second click in the double-click time is ignored
+	move.w	#-1,V_MCLKR(a5)
 	bsr	mnt_help
 	bsr	mnt_load
 	bra.s	.draw

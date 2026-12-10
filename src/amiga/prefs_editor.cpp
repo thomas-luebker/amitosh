@@ -73,6 +73,8 @@ static void load(struct settings *s)
 	s->modeswitch = PrefsFindBool("modeswitch");
 	s->idlewait = PrefsFindBool("idlewait");
 	s->remote = PrefsFindBool("remote");
+	s->clipboard = PrefsFindBool("clipboard");
+	s->appdrop = PrefsFindBool("appdrop");
 	const char *config = PrefsFindString("config");
 	if (!config || !config_sanitize(config, s->config))
 		strcpy(s->config, CONFIG_DEFAULT);
@@ -123,6 +125,8 @@ static void apply(const struct settings *s)
 	PrefsReplaceBool("modeswitch", s->modeswitch != 0);
 	PrefsReplaceBool("idlewait", s->idlewait != 0);
 	PrefsReplaceBool("remote", s->remote != 0);
+	PrefsReplaceBool("clipboard", s->clipboard != 0);
+	PrefsReplaceBool("appdrop", s->appdrop != 0);
 	PrefsReplaceString("config", s->config[0] ? s->config : CONFIG_DEFAULT);
 	PrefsReplaceBool("assistant", false);		// it has done its job
 }

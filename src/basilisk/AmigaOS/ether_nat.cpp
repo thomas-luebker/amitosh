@@ -89,6 +89,8 @@ static const uint8 bcast_mac[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 #define UDP_IDLE_TIMEOUT	(TICKS * 60)
 #define DNS_CACHE	8
 #define DNS_TTL		(TICKS * 300)
+#define NAT_STACK	65536		// gethostbyname() of some stacks runs deep on the caller's stack
+#define STACK_GUARD	512			// lowest bytes of the worker stack, checked for a pattern
 
 
 // ---------------------------------------------------------------------
@@ -123,6 +125,18 @@ static bool rx_dirty = false;
 
 struct Library *SocketBase = NULL;			// worker only
 static long nat_errno = 0;
+
+// Set by the emulator task when the Mac's TCP/IP stack (re)attaches or detaches its IP
+// handler: every connection of the old stack instance is dropped by the worker.
+static volatile ULONG reset_req = 0, reset_done = 0;
+
+extern "C" void mlog(const char *, ...);	// kprintf.c: safe from any task, no DOS
+
+// A NAT problem is one ERROR line in the host log, not memory corruption.
+// Each kind is logged a few times only, so a flood of bad frames cannot fill the log.
+enum {E_WDS, E_RXLEN, E_ATTACH, E_STACK, E_TABLE, E_TCPSTATE, E_KINDS};
+static uint8 err_count[E_KINDS];
+#define NAT_ERR(kind, ...) do { if (err_count[kind] < 5) { err_count[kind]++; mlog(__VA_ARGS__); } } while (0)
 
 static uint8 pkt[1600];						// frame under construction (worker)
 static uint16 ip_id = 1;
@@ -348,6 +362,10 @@ static void ring_get(const Ring &r, uint16 skip, uint8 *dst, uint16 n)
 
 static void ring_drop(Ring &r, uint16 n)
 {
+	if (n > r.len) {				// cannot happen; never let len wrap around
+		NAT_ERR(E_TCPSTATE, "ERROR NAT: ring drop %ld > %ld", (long)n, (long)r.len);
+		n = r.len;
+	}
 	uint32 o = r.off + n;
 	if (o >= r.size)
 		o -= r.size;
@@ -364,6 +382,7 @@ enum {T_FREE = 0, T_CONNECTING, T_SYNACK, T_ESTAB, T_TIMEWAIT};
 
 struct TcpConn {
 	uint8 state;
+	bool armed;						// sock was in the sets of the last WaitSelect()
 	bool mac_fin, remote_eof, fin_sent, fin_acked, shut_wr;
 	uint8 synacks;
 	int sock;
@@ -382,6 +401,7 @@ static TcpConn tcp[MAX_TCP];
 
 struct UdpFlow {
 	int sock;						// -1 = free
+	bool armed;						// sock was in the set of the last WaitSelect()
 	uint16 mport, rport;
 	uint32 rip;
 	ULONG t_act;
@@ -551,9 +571,16 @@ static void tcp_open(uint32 rip, uint16 rport, uint16 mport, uint32 seq, const u
 				break;
 			}
 	}
-	if (c == NULL) {
-		tcp_rst_for(rip, rport, mport, seq, 0, 0x02, 0);
-		return;
+	if (c == NULL) {			// table full: give up the connection idle the longest
+		ULONG now = now_ticks(), age = 0;
+		for (int i = 0; i < MAX_TCP; i++)
+			if ((ULONG)(now - tcp[i].t_act) >= age) {
+				age = now - tcp[i].t_act;
+				c = &tcp[i];
+			}
+		NAT_ERR(E_TABLE, "WARNING NAT: all %ld TCP connections in use, dropping one idle %ld s",
+			(long)MAX_TCP, (long)(age / TICKS));
+		tcp_abort(c, true);
 	}
 	memset(c, 0, sizeof(*c));
 	c->sock = -1;
@@ -688,6 +715,13 @@ static void handle_tcp(uint32 src_ip, uint32 dst_ip, const uint8 *l4, int l4len)
 	(void)src_ip;
 
 	TcpConn *c = tcp_find(sport, dst_ip, dport);
+	if (c && c->state != T_TIMEWAIT && (flags & 0x12) == 0x02 && seq + 1 != c->rcv_nxt) {
+		// A new SYN for a connection we still hold: the Mac's stack was restarted (an
+		// application crashed, Open Transport reloaded) and reuses the port. The old
+		// connection is dead on the Mac side; drop it quietly and open the new one.
+		tcp_abort(c, false);
+		c = NULL;
+	}
 	if (c && c->state == T_TIMEWAIT) {
 		if ((flags & 0x02) && !(flags & 0x10)) {
 			c->state = T_FREE;
@@ -856,6 +890,7 @@ static void udp_forward(uint16 mport, uint32 rip, uint16 rport, const uint8 *dat
 	}
 	if (f->sock < 0) {
 		f->sock = socket(AF_INET, SOCK_DGRAM, 0);
+		f->armed = false;			// its number may still be set in this round's result
 		if (f->sock < 0)
 			return;
 		long on = 1;
@@ -1287,107 +1322,197 @@ static void nat_selftest(void)
 }
 #endif
 
+// Drop every connection and flow (the Mac's stack that owned them is gone). No RST:
+// the new stack instance would not know them anyway.
+static void nat_drop_all(void)
+{
+	int n = 0;
+	for (int i = 0; i < MAX_TCP; i++)
+		if (tcp[i].state != T_FREE) {
+			if (tcp[i].state != T_TIMEWAIT)
+				n++;
+			tcp_abort(&tcp[i], false);
+		}
+	for (int i = 0; i < MAX_UDP; i++)
+		if (udp[i].sock >= 0) {
+			CloseSocket(udp[i].sock);
+			udp[i].sock = -1;
+		}
+	if (n)
+		mlog("NAT: Mac TCP/IP restarted, %ld old connections closed", (long)n);
+}
+
+// Build the WaitSelect() sets; only sockets put in here may be tested afterwards
+static int nat_fdsets(fd_set *rf, fd_set *wf, bool *active)
+{
+	FD_ZERO(rf);
+	FD_ZERO(wf);
+	int maxfd = -1;
+	*active = false;
+	for (int i = 0; i < MAX_UDP; i++) {
+		udp[i].armed = false;
+		if (udp[i].sock >= 0 && udp[i].sock < FD_SETSIZE) {
+			FD_SET(udp[i].sock, rf);
+			udp[i].armed = true;
+			if (udp[i].sock > maxfd)
+				maxfd = udp[i].sock;
+			*active = true;
+		}
+	}
+	for (int i = 0; i < MAX_TCP; i++) {
+		TcpConn *c = &tcp[i];
+		c->armed = false;
+		if (c->state == T_FREE || c->state == T_TIMEWAIT)
+			continue;
+		*active = true;
+		if (c->sock < 0 || c->sock >= FD_SETSIZE)
+			continue;
+		c->armed = true;
+		if (c->sock > maxfd)
+			maxfd = c->sock;
+		if (c->state == T_CONNECTING) {
+			FD_SET(c->sock, wf);
+		} else {
+			if (!c->remote_eof && ring_free(c->rx) > 0)
+				FD_SET(c->sock, rf);
+			if (c->tx.len > 0)
+				FD_SET(c->sock, wf);
+		}
+	}
+	return maxfd;
+}
+
+// One round of work after WaitSelect(): frames from the Mac, then the sockets.
+// A socket opened or closed while the frames were handled is not armed: its
+// number may be one the sets still report for an earlier socket.
+static void nat_service(fd_set *rf, fd_set *wf)
+{
+	// Frames from the Mac. A reset requested meanwhile comes first: the frames
+	// behind it are from the new stack instance.
+	while (reset_req != reset_done || tx_tail != tx_head) {
+		if (reset_req != reset_done) {
+			reset_done = reset_req;
+			nat_drop_all();
+			continue;
+		}
+		Frame *f = &tx_ring[tx_tail];
+		if (f->len <= FRAME_MAX)
+			handle_frame(f->data, f->len);
+		tx_tail = (tx_tail + 1) % TX_FRAMES;
+		flush_irq();
+	}
+
+	// Sockets
+	for (int i = 0; i < MAX_UDP; i++)
+		if (udp[i].sock >= 0) {
+			if (udp[i].armed && FD_ISSET(udp[i].sock, rf))
+				udp_read(&udp[i]);
+			else if (older(udp[i].t_act, UDP_IDLE_TIMEOUT)) {
+				CloseSocket(udp[i].sock);
+				udp[i].sock = -1;
+			}
+		}
+	for (int i = 0; i < MAX_TCP; i++) {
+		TcpConn *c = &tcp[i];
+		if (!c->armed)
+			continue;
+		if (c->state == T_CONNECTING) {
+			if (FD_ISSET(c->sock, wf) || FD_ISSET(c->sock, rf)) {
+				int err = 0;
+				socklen_t el = sizeof(err);
+				if (getsockopt(c->sock, SOL_SOCKET, SO_ERROR, &err, &el) < 0)
+					err = 1;
+				if (err == 0) {
+					tcp_connected(c);
+				} else {
+					tcp_emit(c->rip, c->rport, c->mport, 0, c->rcv_nxt, 0x14, 0, NULL, 0, 0, false);
+					tcp_release(c);
+					c->state = T_FREE;
+				}
+			}
+		} else if (c->state == T_SYNACK || c->state == T_ESTAB) {
+			if (FD_ISSET(c->sock, rf))
+				tcp_read_socket(c);
+			if (c->state != T_FREE && c->sock >= 0 && FD_ISSET(c->sock, wf))
+				tcp_pump(c);
+			if (c->state == T_ESTAB) {
+				tcp_output(c);
+				tcp_check_done(c);
+			}
+		}
+	}
+	tcp_timers();
+	flush_irq();
+}
+
+// Worker stack: the lowest STACK_GUARD bytes are filled with a pattern at the start
+// and checked every round, so an overflow is one ERROR line instead of silent damage.
+static uint8 *stack_low = NULL;
+static ULONG stack_size = 0;
+
+static void stack_mark(void)
+{
+	struct Task *t = FindTask(NULL);
+	stack_low = (uint8 *)t->tc_SPLower;
+	stack_size = (uint8 *)t->tc_SPUpper - stack_low;
+	uint8 here;
+	uint8 *limit = &here - 1024;
+	for (uint8 *p = stack_low; p < limit; p++)
+		*p = 0xA5;
+}
+
+static bool stack_guard_ok(void)
+{
+	for (int i = 0; i < STACK_GUARD; i++)
+		if (stack_low[i] != 0xA5)
+			return false;
+	return true;
+}
+
+static ULONG stack_used(void)
+{
+	ULONG i = 0;
+	while (i < stack_size && stack_low[i] == 0xA5)
+		i++;
+	return stack_size - i;
+}
+
 static void nat_loop(ULONG wake)
 {
 	fd_set rf, wf;
 	struct timeval tv;
+	bool stack_warned = false;
 #ifdef AMITOSH_VIDLOG
 	if (PrefsFindInt32("nattest"))
 		nat_selftest();
 #endif
 	for (;;) {
-		FD_ZERO(&rf);
-		FD_ZERO(&wf);
-		int maxfd = -1;
-		bool active = false;
-		for (int i = 0; i < MAX_UDP; i++)
-			if (udp[i].sock >= 0) {
-				FD_SET(udp[i].sock, &rf);
-				if (udp[i].sock > maxfd)
-					maxfd = udp[i].sock;
-				active = true;
-			}
-		for (int i = 0; i < MAX_TCP; i++) {
-			TcpConn *c = &tcp[i];
-			if (c->state == T_FREE || c->state == T_TIMEWAIT)
-				continue;
-			active = true;
-			if (c->sock > maxfd)
-				maxfd = c->sock;
-			if (c->state == T_CONNECTING) {
-				FD_SET(c->sock, &wf);
-			} else {
-				if (!c->remote_eof && ring_free(c->rx) > 0)
-					FD_SET(c->sock, &rf);
-				if (c->tx.len > 0)
-					FD_SET(c->sock, &wf);
-			}
-		}
+		bool active;
+		int maxfd = nat_fdsets(&rf, &wf, &active);
 		tv.tv_secs = active ? 0 : 1;
 		tv.tv_micro = active ? 100000 : 0;
 		ULONG sigs = wake | SIGBREAKF_CTRL_C;
 		int n = WaitSelect(maxfd + 1, &rf, &wf, NULL, &tv, &sigs);
 		if (sigs & SIGBREAKF_CTRL_C)
 			break;
-		if (n < 0) {
+		if (n <= 0) {				// timeout, a signal or an error: no socket is ready
 			FD_ZERO(&rf);
 			FD_ZERO(&wf);
-			Delay(1);
+			if (n < 0)
+				Delay(1);
 		}
-
-		// Frames from the Mac
-		while (tx_tail != tx_head) {
-			Frame *f = &tx_ring[tx_tail];
-			handle_frame(f->data, f->len);
-			tx_tail = (tx_tail + 1) % TX_FRAMES;
-			flush_irq();
+		nat_service(&rf, &wf);
+		if (!stack_warned && !stack_guard_ok()) {
+			stack_warned = true;
+			NAT_ERR(E_STACK, "ERROR NAT: worker stack overflow (%ld bytes)", (long)stack_size);
 		}
-
-		// Sockets
-		for (int i = 0; i < MAX_UDP; i++)
-			if (udp[i].sock >= 0) {
-				if (FD_ISSET(udp[i].sock, &rf))
-					udp_read(&udp[i]);
-				else if (older(udp[i].t_act, UDP_IDLE_TIMEOUT)) {
-					CloseSocket(udp[i].sock);
-					udp[i].sock = -1;
-				}
-			}
-		for (int i = 0; i < MAX_TCP; i++) {
-			TcpConn *c = &tcp[i];
-			if (c->state == T_CONNECTING) {
-				if (FD_ISSET(c->sock, &wf) || FD_ISSET(c->sock, &rf)) {
-					int err = 0;
-					socklen_t el = sizeof(err);
-					if (getsockopt(c->sock, SOL_SOCKET, SO_ERROR, &err, &el) < 0)
-						err = 1;
-					if (err == 0) {
-						tcp_connected(c);
-					} else {
-						tcp_emit(c->rip, c->rport, c->mport, 0, c->rcv_nxt, 0x14, 0, NULL, 0, 0, false);
-						tcp_release(c);
-						c->state = T_FREE;
-					}
-				}
-			} else if (c->state == T_SYNACK || c->state == T_ESTAB) {
-				if (FD_ISSET(c->sock, &rf))
-					tcp_read_socket(c);
-				if (c->state != T_FREE && FD_ISSET(c->sock, &wf))
-					tcp_pump(c);
-				if (c->state == T_ESTAB) {
-					tcp_output(c);
-					tcp_check_done(c);
-				}
-			}
-		}
-		tcp_timers();
-		flush_irq();
 	}
 }
 
 static void nat_main(void)
 {
 	nat_error = true;
+	stack_mark();
 	BYTE sigbit = AllocSignal(-1);
 	if (sigbit >= 0) {
 		SocketBase = OpenLibrary((STRPTR)"bsdsocket.library", 4);
@@ -1407,6 +1532,7 @@ static void nat_main(void)
 
 			nat_loop(wake);
 
+			worker_task = NULL;
 			for (int i = 0; i < MAX_UDP; i++)
 				if (udp[i].sock >= 0)
 					CloseSocket(udp[i].sock);
@@ -1414,6 +1540,7 @@ static void nat_main(void)
 				tcp_release(&tcp[i]);
 			CloseLibrary(SocketBase);
 			SocketBase = NULL;
+			mlog("NAT: worker stack used %ld of %ld bytes", (long)stack_used(), (long)stack_size);
 		}
 		FreeSignal(sigbit);
 	}
@@ -1435,6 +1562,8 @@ bool nat_init(void)
 		goto fail;
 	rx_head = rx_tail = tx_head = tx_tail = 0;
 	num_handlers = 0;
+	reset_req = reset_done = 0;
+	memset(err_count, 0, sizeof(err_count));
 	memset(tcp, 0, sizeof(tcp));
 	memset(dns_cache, 0, sizeof(dns_cache));
 	memcpy(ether_addr, mac_mac, 6);
@@ -1444,7 +1573,7 @@ bool nat_init(void)
 		NP_Entry, (ULONG)nat_main,
 		NP_Name, (ULONG)"Amitosh NAT Task",
 		NP_Priority, 1,
-		NP_StackSize, 24576,
+		NP_StackSize, NAT_STACK,
 		TAG_END
 	);
 	if (nat_proc == NULL)
@@ -1487,9 +1616,19 @@ void nat_exit(void)
 	}
 }
 
+// The Mac's TCP/IP stack changed (IP handler attached, replaced or detached):
+// have the worker drop the connections of the old instance
+static void request_reset(void)
+{
+	reset_req++;
+	if (worker_task)
+		Signal((struct Task *)worker_task, wake_mask);
+}
+
 void nat_reset(void)
 {
 	num_handlers = 0;
+	request_reset();
 }
 
 int16 nat_add_multicast(uint32 pb)
@@ -1506,9 +1645,18 @@ int16 nat_del_multicast(uint32 pb)
 
 int16 nat_attach_ph(uint16 type, uint32 handler)
 {
+	if (type == 0x0800)
+		request_reset();
 	for (int i = 0; i < num_handlers; i++)
-		if (handlers[i].type == type)
-			return lapProtErr;
+		if (handlers[i].type == type) {
+			// Attached twice without a detach: the first owner went away without
+			// cleaning up (crashed or unloaded). Its handler may be freed code, so
+			// never call it again; the newest owner gets the frames.
+			NAT_ERR(E_ATTACH, "WARNING NAT: protocol %04lx attached again (handler %08lx, was %08lx), replaced",
+				(long)type, (long)handler, (long)handlers[i].handler);
+			handlers[i].handler = handler;
+			return noErr;
+		}
 	if (num_handlers >= MAX_HANDLERS)
 		return lapProtErr;
 	handlers[num_handlers].type = type;
@@ -1522,20 +1670,29 @@ int16 nat_detach_ph(uint16 type)
 	for (int i = 0; i < num_handlers; i++)
 		if (handlers[i].type == type) {
 			handlers[i] = handlers[--num_handlers];
+			if (type == 0x0800)
+				request_reset();
 			return noErr;
 		}
 	return lapProtErr;
 }
 
 // Copy the frame out of the Mac's WDS and hand it to the worker. Completes
-// immediately; a frame is dropped when the worker is far behind.
+// immediately; a frame is dropped when the worker is far behind. The WDS is
+// the Mac's: a frame longer than a ring slot is refused, never copied.
 int16 nat_write(uint32 wds)
 {
 	ULONG head = tx_head;
 	ULONG next = (head + 1) % TX_FRAMES;
 	if (next != tx_tail) {
 		Frame *f = &tx_ring[head];
-		f->len = ether_wds_to_buffer(wds, f->data);
+		int len = ether_wds_to_buffer(wds, f->data, FRAME_MAX);
+		if (len < 14) {
+			NAT_ERR(E_WDS, "ERROR NAT: Mac frame %s (WDS %08lx), dropped",
+				len < 0 ? "longer than 1514 bytes" : "shorter than 14 bytes", (long)wds);
+			return eLenErr;
+		}
+		f->len = len;
 		tx_head = next;
 		if (worker_task)
 			Signal((struct Task *)worker_task, wake_mask);
@@ -1550,15 +1707,19 @@ void nat_interrupt(void)
 		Frame *f = &rx_ring[rx_tail];
 		uint16 type = get16(f->data + 12);
 		uint32 handler = 0;
-		for (int i = 0; i < num_handlers; i++)
-			if (handlers[i].type == type)
-				handler = handlers[i].handler;
-		if (handler) {
+		if (f->len < 14 || f->len > FRAME_MAX) {
+			NAT_ERR(E_RXLEN, "ERROR NAT: bad frame length %ld in receive ring, dropped", (long)f->len);
+		} else {
+			for (int i = 0; i < num_handlers; i++)
+				if (handlers[i].type == type)
+					handler = handlers[i].handler;
+		}
+		if (handler && ether_data) {
 			Host2Mac_memcpy(ether_data + ed_RHA, f->data, 14);
 			M68kRegisters r;
 			r.d[0] = type;
 			r.d[1] = f->len - 14;						// length behind the header
-			r.a[0] = (uint32)f->data + 14;				// packet (host address)
+			r.a[0] = Host2MacAddr(f->data + 14);		// packet (Mac address = host address here)
 			r.a[3] = ether_data + ed_RHA + 14;			// behind the header in the RHA
 			r.a[4] = ether_data + ed_ReadPacket;
 			Execute68k(handler, &r);

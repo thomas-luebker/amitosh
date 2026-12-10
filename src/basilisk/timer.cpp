@@ -207,15 +207,15 @@ void TimerReset(void)
 
 int16 InsTime(uint32 tm, uint16 trap)
 {
-	D(bug("InsTime %08lx, trap %04x\n", tm, trap));
+	D(bug("InsTime %08lx, trap %04lx\n", tm, (unsigned long)trap));
 	WriteMacInt16(tm + qType, ReadMacInt16(tm + qType) & 0x1fff | (trap << 4) & 0x6000);
 	if (find_desc(tm) >= 0)
 		printf("WARNING: InsTime(): Task re-inserted\n");
 	else {
 		int i = alloc_desc(tm);
 		if (i < 0 && tm_full++ < 8)
-			mlog("ERROR InsTime(%08lx): all %d Time Manager descriptors in use, the task will never run",
-				(unsigned long)tm, NUM_DESCS);
+			mlog("ERROR InsTime(%08lx): all %ld Time Manager descriptors in use, the task will never run",
+				(unsigned long)tm, (long)NUM_DESCS);
 	}
 	return 0;
 }
@@ -253,7 +253,7 @@ int16 RmvTime(uint32 tm)
 			WriteMacInt32(tm + tmCount, 0);		// overdue: nothing left
 	} else
 		WriteMacInt32(tm + tmCount, 0);
-	D(bug(" tmCount %d\n", ReadMacInt32(tm + tmCount)));
+	D(bug(" tmCount %ld\n", (long)ReadMacInt32(tm + tmCount)));
 
 	// Free descriptor
 	free_desc(i);
@@ -268,7 +268,7 @@ int16 RmvTime(uint32 tm)
 
 int16 PrimeTime(uint32 tm, int32 time)
 {
-	D(bug("PrimeTime %08x, time %d\n", tm, time));
+	D(bug("PrimeTime %08lx, time %ld\n", (unsigned long)tm, (long)time));
 
 	// Find descriptor
 	int i = find_desc(tm);

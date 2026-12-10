@@ -217,7 +217,7 @@ int rom_verdict(const char *path, char *out, int outlen)
 			sprintf(text, "Good: 32-bit clean ROM, %ld KB", size / 1024);
 			ok = 1;
 		} else {
-			sprintf(text, "ROM version %02lX%02lX, %ld KB: not usable; needs version 067C (Quadra 650/700/800/900/950)",
+			sprintf(text, "ROM version %02lx%02lx, %ld KB: not usable; needs version 067C (Quadra 650/700/800/900/950)",
 				(unsigned long)head[8], (unsigned long)head[9], size / 1024);
 		}
 	}

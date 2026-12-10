@@ -35,7 +35,7 @@ COMMON = main prefs prefs_items rom_patches slot_rom rsrc_patches emul_op \
          audio extfs user_strings
 HOST   = main_amiga prefs_amiga sys_amiga xpram_amiga timer_amiga clip_amiga \
          serial_amiga ether_amiga ether_nat scsi_amiga video_amiga audio_amiga \
-         extfs_amiga user_strings_amiga imagefmt cdimage file64_amiga cdaudio_amiga agent_amiga profile_amiga mountcmd diskthread_amiga hostctl hostctl_amiga super_amiga
+         extfs_amiga user_strings_amiga imagefmt cdimage file64_amiga cdaudio_amiga agent_amiga profile_amiga mountcmd diskthread_amiga hostctl hostctl_amiga super_amiga appdrop_amiga
 
 OBJS = $(COMMON:%=$(BUILD)/%.o) $(HOST:%=$(BUILD)/%.o) \
        $(BUILD)/prefs_editor.o $(BUILD)/settings.o $(BUILD)/disklist.o $(BUILD)/displaypref.o $(BUILD)/config.o $(BUILD)/precheck.o $(BUILD)/assistant.o $(BUILD)/ahipick.o \
@@ -90,15 +90,21 @@ clean:
 # Host tests (run on the Mac, not the Amiga). Every test must pass; the first
 # failure stops make with a non-zero status.
 #   tickclock_test     the real src/basilisk/AmigaOS/tickclock.h (pref tickirq)
+#   bootwait_test      src/basilisk/include/boot_wait.h (the ROM's wait for a SCSI startup disk)
 #   disklist_test      the real src/amiga/gui/disklist.c
 #   displaypref_test   the real src/amiga/gui/displaypref.c (the Display setting and its pref strings)
 #   picklist_test      src/amiga/gui/picklist.h (when a cycle becomes a list requester)
+#   clip_test          clipboard text: Mac Roman <-> ISO-8859-1, CR <-> LF, IFF FTXT (cliptext.h)
+#   mount_test         also the drag and drop rules: mount or copy, names, drawer limits
 #   agent_tail_test    the log tail / file path logic of host functions 12 and 13 (mountcmd.cpp)
 #   hostctl_test       remote control: command lines, keys, PNG, window/menu reading (hostctl.cpp)
 #   macagent_test      the C code that runs in the Mac (tools/macagent/mac) on a fake Mac
 #   precheck_amiga_test the real src/amiga/gui/precheck.c on tests/shim/amiga
 #   prefs_test         the real src/amiga/prefs_editor.cpp on tests/shim/prefs
 #   diskthread_test    the real diskthread_amiga.cpp on tests/shim/diskthread (pthreads)
+#   nat_test           the real ether_nat.cpp ("ether nat") on tests/shim/nat, AddressSanitizer
+#   fmt_check          RawDoFmt formats (amiga.lib sprintf, kprintf, hlog, ...) in Amiga-built code:
+#                      no 16-bit %d/%x/%u/%c, no sprintf return value (tests/fmt_check.py)
 # Python tests: every tools/macagent/test_*.py and tools/amitoshctl/test_*.py.
 TESTDIR = build/tests
 HOSTCC ?= cc
@@ -107,7 +113,8 @@ PYTESTS = $(wildcard tools/macagent/test_*.py tools/amitoshctl/test_*.py tools/d
 
 test:
 	@set -e; mkdir -p $(TESTDIR); \
-	for t in emulop imagefmt cdimage video video_direct mount vroot agent_tail hostctl privpatch tickclock chipcheck profile serial crash; do\
+	echo "== fmt_check"; python3 tests/fmt_check.py; \
+	for t in emulop imagefmt cdimage video video_direct mount vroot agent_tail hostctl privpatch hwpatch tickclock chipcheck profile serial crash bootwait clip clknomem hwpriv abs4; do\
 		echo "== $${t}_test"; $(HOSTCC) -Wall -o $(TESTDIR)/$${t}_test tests/$${t}_test.c; $(TESTDIR)/$${t}_test; \
 	done; \
 	echo "== macagent_test"; $(HOSTCC) -Wall -Wno-multichar -o $(TESTDIR)/macagent_test tests/macagent_test.c; $(TESTDIR)/macagent_test; \
@@ -119,6 +126,7 @@ test:
 	echo "== prefs_test"; $(HOSTCXX) -std=c++11 -Wall -Itests/shim/prefs -Isrc/amiga -Isrc/amiga/gui -o $(TESTDIR)/prefs_test tests/prefs_test.cpp; $(TESTDIR)/prefs_test; \
 	echo "== diskthread_test"; $(HOSTCXX) -std=c++11 -Wall -Wno-unused-function -pthread -Itests/shim/diskthread -o $(TESTDIR)/diskthread_test tests/diskthread_test.cpp; $(TESTDIR)/diskthread_test; \
 	echo "== timer_test"; $(HOSTCXX) -std=c++11 -Wall -Wno-parentheses -Itests/shim/timer -Isrc/basilisk/include -Isrc/basilisk/AmigaOS -o $(TESTDIR)/timer_test tests/timer_test.cpp; $(TESTDIR)/timer_test; \
+	echo "== nat_test"; $(HOSTCXX) -std=c++11 -Wall -Wno-unused-function -g -fsanitize=address,undefined -fno-sanitize-recover=all -include tests/shim/nat/amiga_shim.h -Itests/shim/nat -Isrc/basilisk/include -o $(TESTDIR)/nat_test tests/nat_test.cpp; $(TESTDIR)/nat_test; \
 	echo "== package_verify_test";sh tests/package_verify_test.sh; \
 	for p in $(PYTESTS); do echo "== $$p"; python3 $$p; done; \
 	echo "ALL HOST TESTS PASSED"

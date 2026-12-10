@@ -54,9 +54,12 @@ enum {
 	ed_Code = 20,			// DT code is stored here
 	ed_Result = 30,			// Result for DT
 	ed_DCE = 34,			// DCE for DT (must come directly behind ed_Result)
-	ed_RHA = 38,			// Read header area
-	ed_ReadPacket = 52,		// ReadPacket/ReadRest routines
-	SIZEOF_etherdata = 76
+	ed_RHA = 38,			// Read header area: the 14 byte header, then room for the bytes a
+							// protocol handler may ReadPacket into the RHA (a3). Inside Macintosh:
+							// Networking allows 8; upstream had none, so such a read overwrote
+							// the ReadPacket routine behind it. 26 bytes, 4 to spare.
+	ed_ReadPacket = 64,		// ReadPacket/ReadRest routines (24 bytes)
+	SIZEOF_etherdata = 88
 };
 
 extern uint32 ether_data;	// Mac address of driver data in MacOS RAM
@@ -76,15 +79,19 @@ class EthernetPacket {
 #endif
 };
 
-// Copy packet data from WDS to linear buffer (must hold at least 1514 bytes),
-// returns packet length
-static inline int ether_wds_to_buffer(uint32 wds, uint8 *p)
+// Copy packet data from WDS to linear buffer (must hold at least max bytes),
+// returns packet length, or -1 when the WDS describes more than max bytes (then
+// nothing beyond max was written). The WDS comes from the Mac: upstream checked
+// the total only before each entry, so one long or garbage entry overran the buffer.
+static inline int ether_wds_to_buffer(uint32 wds, uint8 *p, int max = 1514)
 {
 	int len = 0;
-	while (len < 1514) {
+	for (;;) {
 		int w = ReadMacInt16(wds);
 		if (w == 0)
 			break;
+		if (w > max - len)
+			return -1;
 		Mac2Host_memcpy(p, ReadMacInt32(wds + 2), w);
 		len += w;
 		p += w;

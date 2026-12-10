@@ -31,7 +31,7 @@ enum {
 	G_VERDICT = G_PICK + 3, G_ETHER, G_MEMORY, G_DISPLAY, G_SIZE, G_SOUND,
 	G_DISKS, G_ADD, G_NEW, G_REMOVE, G_UP,
 	G_ASSIST, G_START, G_SAVE, G_QUIT,
-	G_CFG, G_CFGNEW, G_CFGDUP, G_CFGDEL, G_AGENT, G_USESHARED, G_ALLDRIVES, G_AHI, G_AHITEXT, G_DSIZE, G_DCOL, G_DPICK, G_DTEXT, G_PAGE, G_MODESW, G_IDLE, G_REMOTE, G_COUNT
+	G_CFG, G_CFGNEW, G_CFGDUP, G_CFGDEL, G_AGENT, G_USESHARED, G_ALLDRIVES, G_AHI, G_AHITEXT, G_DSIZE, G_DCOL, G_DPICK, G_DTEXT, G_PAGE, G_MODESW, G_IDLE, G_REMOTE, G_CLIP, G_DROP, G_COUNT
 };
 #define FIELDS 3
 #define DISK_ROWS 5
@@ -254,6 +254,8 @@ static void reload(const struct settings *s, int *memory, int *ether, int *sound
 	GTSET(gad[G_MODESW], GTCB_Checked, s->modeswitch != 0, TAG_END);
 	GTSET(gad[G_IDLE], GTCB_Checked, s->idlewait != 0, TAG_END);
 	GTSET(gad[G_REMOTE], GTCB_Checked, s->remote != 0, TAG_END);
+	GTSET(gad[G_CLIP], GTCB_Checked, s->clipboard != 0, TAG_END);
+	GTSET(gad[G_DROP], GTCB_Checked, s->appdrop != 0, TAG_END);
 	*sel = 0;
 	refill(s, 0);
 	show_verdict(s->rom);
@@ -472,6 +474,11 @@ rebuild:
 	PLACE(G_AGENT + 100, left, width, NULL, 0);
 	last = CreateGadget(TEXT_KIND, last, &ng, GTTX_Text, (ULONG)"Lets Amitosh Control in the Mac talk to the Amiga. Mac programs run without it.", TAG_END);
 	y += row;
+	PLACE(G_CLIP, left, 26, "Clipboard", PLACETEXT_LEFT);
+	gad[G_CLIP] = last = CreateGadget(CHECKBOX_KIND, last, &ng, GTCB_Checked, s->clipboard != 0, TAG_END);
+	PLACE(G_DROP, left + 26 + 2 * fw, 26, "Drop files on the Mac window", PLACETEXT_RIGHT);
+	gad[G_DROP] = last = CreateGadget(CHECKBOX_KIND, last, &ng, GTCB_Checked, s->appdrop != 0, TAG_END);
+	y += row;
 	y += 8;
 	PLACE(G_ASSIST, left, width, "_First-boot assistant...", PLACETEXT_IN);
 	gad[G_ASSIST] = last = CreateGadget(BUTTON_KIND, last, &ng, GT_Underscore, '_', TAG_END);
@@ -603,6 +610,10 @@ rebuild:
 					s->idlewait = (g->Flags & GFLG_SELECTED) != 0;
 				else if (action == G_REMOTE)
 					s->remote = (g->Flags & GFLG_SELECTED) != 0;
+				else if (action == G_CLIP)
+					s->clipboard = (g->Flags & GFLG_SELECTED) != 0;
+				else if (action == G_DROP)
+					s->appdrop = (g->Flags & GFLG_SELECTED) != 0;
 				else if (action == G_CFG) {
 					if (pick_is_list(cfgs.count)) {
 						int k = ask_choice(win, "Configuration", cfgs.labels, cfgs.count, cfg_current(s));
@@ -619,7 +630,7 @@ rebuild:
 					struct MenuItem *mi = ItemAddress(menu, code);
 					switch ((int)GTMENUITEM_USERDATA(mi)) {
 						case M_ABOUT:
-							say("Amitosh 0.2.0\nMacintosh 68k for AmigaOS 3.x\n\n"
+							say("Amitosh 0.2.1\nMacintosh 68k for AmigaOS 3.x\n\n"
 								"Based on Basilisk II and ShapeShifter\n"
 								"by Christian Bauer and others.\nGNU General Public License.");
 							break;

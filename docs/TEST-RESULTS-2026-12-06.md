@@ -1,7 +1,7 @@
 # Test results 2026-12-06 (Amigo guest, 68060, OS 3.2.3)
 
 Archive tested first: dist/Amitosh-0.1.5.lha. Final archive: dist/Amitosh-0.1.8.lha (installed on the guest with the real LhA, started from icons / Shell).
-Evidence screenshots: /private/tmp/claude-501/s/209192402873/scratchpad/tr/ (not in the repo).
+Evidence screenshots were kept locally (not in the repo).
 Only steps with a screenshot or log line are marked PASS. Nothing is claimed for steps not run.
 
 | Step | Result | Notes / evidence |

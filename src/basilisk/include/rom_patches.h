@@ -38,11 +38,22 @@ extern uint32 ROMBreakpoint;
 // ROM offset of UniversalInfo, set by PatchROM()
 extern uint32 UniversalInfo;
 
+// ROM offset of the startup-disk wait patch (boot_wait.h), 0 if the ROM has no such code
+extern uint32 BootWaitPatch;
+
+// ROM offset of _HWPriv selector 8 made a no-op (hwpriv_patch.h), 0 if not found
+extern uint32 HWPrivEDiskPatch;
+
 // Mac address of PutScrap() patch
 extern uint32 PutScrapPatch;
 
 // Mac address of GetScrap() patch
 extern uint32 GetScrapPatch;
+
+// Amitosh: Mac routines for the host (32-bit ROMs only, else 0): ZeroScrap + PutScrap, and the
+// notification record that gets the host called at Mac task time (see rom_patches.cpp)
+extern uint32 ScrapPutProc;
+extern uint32 TaskTimeNM;
 
 // Flag: print ROM information in PatchROM()
 extern bool PrintROMInfo;

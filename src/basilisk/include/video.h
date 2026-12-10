@@ -278,6 +278,8 @@ extern void VideoExit(void);
 extern void VideoQuitFullScreen(void);
 
 extern void VideoInterrupt(void);
+extern int VideoTraceFormat(char *buf, int max);	// last video driver calls, for the crash report
+extern void VideoTraceWhere(uint32 *ring, uint32 *count, uint32 *n, uint32 *size);
 extern void VideoRefresh(void);
 
 #endif

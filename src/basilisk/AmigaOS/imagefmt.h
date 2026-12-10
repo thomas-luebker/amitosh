@@ -79,6 +79,14 @@ typedef int (*imgfmt_read_fn)(void *ctx, void *buf, uint64_t offset, uint32_t le
    partition. start/len in bytes. 1 = found, 0 = none (flat volume or no map). */
 int imgfmt_find_hfs(imgfmt_read_fn rd, void *ctx, uint64_t *start, uint64_t *len);
 
+/* The same for the index-th (0 = first) Apple_HFS partition in map order: several HFS
+   partitions in one image each become a Mac drive (disk.cpp). */
+int imgfmt_find_hfs_n(imgfmt_read_fn rd, void *ctx, int index, uint64_t *start, uint64_t *len);
+
+/* Number of Apple_HFS partitions (0 = flat volume or no map), at most IMGFMT_MAX_HFS */
+#define IMGFMT_MAX_HFS 8
+int imgfmt_count_hfs(imgfmt_read_fn rd, void *ctx);
+
 /* ---- CD table of contents for image files ---- */
 
 /* Fill a 804 byte binary-MSF TOC (SCSI READ TOC format 2) with one data track and

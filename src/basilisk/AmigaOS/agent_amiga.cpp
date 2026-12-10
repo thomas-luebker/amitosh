@@ -32,6 +32,7 @@
 #include "mountcmd.h"
 #define XFS_NO_MACROS
 #include "extfs_amiga.h"
+#include "appdrop_amiga.h"
 
 extern uint16 EmulatedSR;		// main_amiga.cpp: the Mac's SR (interrupt mask)
 extern uint32 InterruptFlags;
@@ -794,11 +795,19 @@ static int do_eject(media_t *m, int flags)
 		return MNT_OK;			// the guest was quicker (EJECTED line already logged)
 
 	int st = drv_state(m->kind, m->fh);
-	if (st > 0) {
-		int drive = drv_drive(m->kind, m->fh);
+	// a hard disk image with several HFS partitions has a drive (and volume) for each
+	int drives[8], ndrives = 0;
+	if (st > 0 && m->kind == MNT_HD)
+		ndrives = DiskDrives(m->fh, drives, 8);
+	else if (st > 0)
+		drives[ndrives++] = drv_drive(m->kind, m->fh);
+	for (int di = 0; di < ndrives && code == MNT_OK; di++) {
+		int drive = drives[di];
 		int vref;
 		char vol[34];
 		bool has_volume = drive > 0 && find_vcb(drive, &vref, vol);
+		if (di > 0 && !has_volume)
+			continue;		// a further partition the Mac has ejected already (or never mounted)
 		if (has_volume || drive > 0) {
 			int err = mac_eject(has_volume ? vref : 0, drive);
 			if (err == 0 || err == nsvErr) {
@@ -1002,8 +1011,30 @@ static uint32 poll_command(uint32 mac_buf, uint32 size)
 	return 0;
 }
 
+// For appdrop_amiga.cpp (emulation task, Mac task time)
+void agent_log(const char *text)
+{
+	log_text(text);
+}
+
+int agent_mount(const char *path, int flags, char *err, int errsize)
+{
+	last_error[0] = 0;
+	int h = do_mount(path, MNT_AUTO, flags);
+	if (err && errsize > 0) {
+		strncpy(err, h > 0 ? "" : last_error, errsize - 1);
+		err[errsize - 1] = 0;
+	}
+	return h;
+}
+
 void agent_emulop(M68kRegisters *r)
 {
+	if (r->d[0] == AGENT_FN_TASKTIME) {
+		appdrop_tasktime();
+		r->d[0] = 0;
+		return;
+	}
 	if (!enabled) {
 		r->d[0] = AGENT_UNKNOWN;
 		return;

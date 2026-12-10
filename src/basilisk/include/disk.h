@@ -39,6 +39,7 @@ extern bool DiskMountVolume(void *fh);
 // an open file handle (closed again by Detach); the others are keyed by that handle.
 extern int DiskAttach(void *fh);					// 1 = flagged for mounting, 0 = failed
 extern int DiskDrive(void *fh);					// Mac drive number, 0 = unknown
+extern int DiskDrives(void *fh, int *nums, int max);	// drive numbers of all its HFS partitions
 extern int DiskState(void *fh);					// dsDiskInPlace (0 = no disk), -1 = unknown handle
 extern void DiskDetach(void *fh, bool force);		// close the image when the disk is gone (or force)
 

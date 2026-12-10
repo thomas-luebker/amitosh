@@ -93,7 +93,7 @@ void SCSIInit(void)
 		for (lun=0; lun<8; lun++)
 			ios[id*8+lun] = NULL;
 		char prefs_name[16];
-		sprintf(prefs_name, "scsi%d", id);
+		sprintf(prefs_name, "scsi%ld", (long)id);
 		const char *str = PrefsFindString(prefs_name);
 		if (str) {
 			char dev_name[256];
@@ -236,7 +236,7 @@ bool scsi_send_cmd(size_t data_length, bool reading, int sg_size, uint8 **sg_ptr
 		// Check if buffer is large enough, allocate new buffer if needed
 		if (!try_buffer(data_length)) {
 			char str[256];
-			sprintf(str, GetString(STR_SCSI_BUFFER_ERR), data_length);
+			sprintf(str, GetString(STR_SCSI_BUFFER_ERR), (long)data_length);
 			ErrorAlert(str);
 			return false;
 		}
@@ -247,7 +247,7 @@ bool scsi_send_cmd(size_t data_length, bool reading, int sg_size, uint8 **sg_ptr
 			uint8 *buffer_ptr = buffer;
 			for (int i=0; i<sg_size; i++) {
 				uint32 len = sg_len[i];
-				D(bug("  %d bytes from %08lx\n", len, sg_ptr[i]));
+				D(bug("  %ld bytes from %08lx\n", (long)len, sg_ptr[i]));
 				memcpy(buffer_ptr, sg_ptr[i], len);
 				buffer_ptr += len;
 			}
@@ -280,7 +280,7 @@ bool scsi_send_cmd(size_t data_length, bool reading, int sg_size, uint8 **sg_ptr
 		scsi.scsi_SenseActual = 0;
 		scsi.scsi_Status = 0;
 		res = marked_DoIO((struct IORequest *)io);
-		D(bug(" command sent, res %d, status %d\n", res, scsi.scsi_Status));
+		D(bug(" command sent, res %ld, status %ld\n", (long)res, (long)scsi.scsi_Status));
 		*stat = scsi.scsi_Status;
 	}
 
@@ -292,7 +292,7 @@ bool scsi_send_cmd(size_t data_length, bool reading, int sg_size, uint8 **sg_ptr
 			uint8 *buffer_ptr = buffer;
 			for (int i=0; i<sg_size; i++) {
 				uint32 len = sg_len[i];
-				D(bug("  %d bytes to %08lx\n", len, sg_ptr[i]));
+				D(bug("  %ld bytes to %08lx\n", (long)len, sg_ptr[i]));
 				memcpy(sg_ptr[i], buffer_ptr, len);
 				buffer_ptr += len;
 			}

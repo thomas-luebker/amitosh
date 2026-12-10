@@ -71,6 +71,12 @@ DEBUG_DETAIL	SET 1
 		XREF	_TraceTrap
 	ENDC
 		XREF	_CrashVector
+		XREF	_RAMBaseMac
+		XREF	_RAMSize
+		XREF	_ROMBaseMac
+		XREF	_ROMSize
+		XREF	_FlineMacCount		;F-line exceptions passed to the Mac (HEARTBEAT exc)
+		XREF	_FlineMacPC
 		XREF	_EmulatedSR
 		XREF	_IrqHold		;pref irqhold
 		XREF	_ProfOn			;pref profile (profile_amiga.cpp)
@@ -1074,6 +1080,11 @@ _TrapHandlerAsm:
 		beq.s	doilladdr
 		cmp.l	#11,(sp)		;F-Line exception
 		beq.s	dofline
+		cmp.l	#5,(sp)			;Zero divide, CHK, TRAPV: the Mac's own
+		blo.s	3$			;errors when raised by Mac code
+		cmp.l	#7,(sp)
+		bls	domacexc
+3$
 
 		cmp.l	#32,(sp)
 		blt	1$
@@ -1090,7 +1101,7 @@ _TrapHandlerAsm:
 	PUTMSG	0,'%s/TrapHandlerAsm:  stack=%08lx %08lx %08lx %08lx'
 	ENDC
 
-		move.l	(sp),_CrashVector	;Amitosh: record it, the old handler
+trapcrash	move.l	(sp),_CrashVector	;Amitosh: record it, the old handler
 		move.l	d0,(sp)			;cannot cope with the Mac context
 		move.l	a6,(sp)
 		move.l	usp,a6
@@ -1105,6 +1116,40 @@ _TrapHandlerAsm:
 		andi	#$d8ff,sr		;Switch to user mode, enable interrupts
 		move.l	a6,-(sp)
 		jsr	_TrapCrashHandler	;does not return
+
+;
+; Zero divide (5), CHK (6), TRAPV (7): format 2 frame (6 words) on every 68020+.
+; Raised by Mac code (pc in Mac RAM or ROM) they go to the Mac's handler, as on a
+; Mac and as in ShapeShifter: the Mac shows "error type 4" and quits the
+; application. Before, any of them parked Amitosh with a crash report (an
+; application's bug took the emulation down). Raised elsewhere (Amitosh's own code
+; in an EmulOp): crash report as before.
+;
+domacexc	movem.l	d0/a0-a1,-(sp)		;0 d0, 4 a0, 8 a1, 12 vector, 16 SR, 18 PC, 22 format, 24 address
+		move.l	18(sp),d0
+		sub.l	_RAMBaseMac,d0
+		cmp.l	_RAMSize,d0
+		blo.s	1$
+		move.l	18(sp),d0
+		sub.l	_ROMBaseMac,d0
+		cmp.l	_ROMSize,d0
+		blo.s	1$
+		movem.l	(sp)+,d0/a0-a1
+		bra	trapcrash
+1$		move.l	12(sp),d0
+		lsl.l	#2,d0
+		move.l	d0,a1			;Mac vector (the Mac's table is at 0)
+		move.l	usp,a0
+		move.l	24(sp),-(a0)		;Copy the 6-word frame to the user stack
+		move.l	20(sp),-(a0)
+		move.l	16(sp),-(a0)
+		or.w	#$2000,(a0)		;set Supervisor bit in SR
+		move.l	(a1),-(a0)		;Mac handler, taken by the rts below
+		move.l	a0,usp
+		movem.l	(sp)+,d0/a0-a1
+		lea	4+12(sp),sp		;Remove vector number and frame
+		andi	#$d8ff,sr		;Switch to user mode, enable interrupts
+		rts
 
 *
 * TRAP #0 - 15 Instruction Vectors
@@ -1133,7 +1178,8 @@ doTrapXX:
 		move.l	a0,usp			;Update USP
 
 		movem.l	(sp)+,a0/d0		;Restore a0,d0
-		addq.l	#4*2,sp			;Remove exception frame from supervisor stack
+		add.w	#3*4,sp			;Remove vector number and 4-word frame from the supervisor
+						;stack (Basilisk took 8: every Mac TRAP #n left 4 bytes there)
 
 		andi	#$d8ff,sr		;Switch to user mode, enable interrupts
 		rts
@@ -1226,7 +1272,9 @@ dofline		cmp.w	#$002c,10(sp)		;format 0 frame: one of our words (emulop_code.h)?
 		cmp.w	#$fe83-$fe40,d0
 		movem.l	(sp)+,d0		;keeps the flags
 		bls	doillinstr
-dofline_mac	move.l	a0,(sp)			;Save a0
+dofline_mac	addq.l	#1,_FlineMacCount	;not ours: the Mac's handler gets it (a Sad Mac
+		move.l	6(sp),_FlineMacPC	;0000000F/0000000A if it is the ROM's)
+		move.l	a0,(sp)			;Save a0
 		move.l	usp,a0			;Get user stack pointer
 		move.l	8(sp),-(a0)		;Copy stack frame to user stack
 		move.l	4(sp),-(a0)

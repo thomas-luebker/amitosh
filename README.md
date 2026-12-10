@@ -11,7 +11,7 @@ emulator many Amiga users ran in the 1990s.
 
 Website: **https://amitosh.amiga-imager.com**
 
-> **Status: 0.2.0, first preview.** This is test software. Expect bugs, and
+> **Status: 0.2.1, preview.** This is test software. Expect bugs, and
 > expect some of them to take the whole Amiga down. Use it on a machine where a
 > crash costs you nothing, and keep backups of your Mac disk images.
 
@@ -25,6 +25,9 @@ Website: **https://amitosh.amiga-imager.com**
   Mac application that ships with it; hard disk images too, but that is untested).
 - Gives the Mac internet access through the Amiga's own TCP/IP stack, with no
   network card (`ether nat`).
+- Shares the **clipboard** (text) between the Mac and the Amiga, and takes
+  **icons dropped from Workbench** onto the Mac window: disk images are
+  mounted, other files are copied to the Mac (new in 0.2.1).
 - Paula sound, a **First Boot Assistant**, and settings windows in both MUI and
   GadTools.
 - No MMU needed anywhere, so accelerators without one (PiStorm/Emu68,
@@ -57,7 +60,9 @@ Mac OS 8.5 and later are PowerPC-only and out of scope.
 | Machine | What ran there |
 |---|---|
 | Amigo emulator, 68060, AmigaOS 3.2.3 | most of our testing: Mac OS 7.5.5, 8.0 and 8.1 |
-| FS-UAE, 68040 without MMU | Mac OS 8.0, all 0.2.0 features |
+| FS-UAE, 68040 without MMU | Mac OS 8.0, all 0.2.0 features; 0.2.1 release test on Mac OS 8.0 and 8.1: cold boots, Restart, PRAM, PPP, Netscape over `ether nat` |
+| Amigo emulator, 68060 (0.2.1) | clipboard both ways and drag and drop, Mac OS 8.0 and 7.5.5; 0.2.1 release re-check |
+| FS-UAE, 68020 without MMU | the 68020 build does **not** reach the Finder there (Mac OS 7.5.5; 0.2.0 the same): see Known problems |
 | A1200 with PiStorm CM4 / Emu68 (a tester) | Mac OS 8.1 to the desktop since 0.1.13; with 0.1.19 a benchmark at **85 to 107 % of ShapeShifter's speed** on the same machine. 0.2.0 not yet run there |
 | MiSTer BigMig | one report: crash with Guru `80000004`, unexplained |
 | Classic 68040/68060 boards, Vampire, 68020/68030 | **not tested yet** |
@@ -67,7 +72,7 @@ are the most useful thing you can send.
 
 ## Install and first start
 
-1. Unpack `Amitosh-0.2.0-preview.lha` and drag the **Amitosh** drawer anywhere. There is
+1. Unpack `Amitosh-0.2.1-preview.lha` and drag the **Amitosh** drawer anywhere. There is
    no installer and nothing else to install.
 2. Run **Prepare Amitosh** once. It reserves the bottom of Chip RAM, which the
    Mac's low memory needs, and restarts the Amiga (it asks first). Run it again
@@ -107,9 +112,43 @@ With the default setting (`extfs *`, button **All Amiga drives** on the Disks
 page) the Mac shows a volume called **Amiga** in which every mounted Amiga
 volume (Work, RAM Disk, a CD, a USB stick ...) is a folder. Copy files both
 ways in the Finder. Amitosh Control sits in the root of that volume. A drive
-inserted while the Mac runs appears after you close and reopen the Finder
-window. Settings saved by older versions (a single shared drawer such as
+inserted (or renamed) while the Mac runs appears in the open window by itself
+within a few seconds (since 0.2.1). Settings saved by older versions (a single shared drawer such as
 `WORK:`) keep working; press **All Amiga drives** and Save to switch.
+
+### New in 0.2.1: clipboard and drag and drop
+
+**Clipboard.** Text copied on the Mac (Edit > Copy) can be pasted on the
+Amiga, and text copied on the Amiga (in a Shell window: mark it, Right Amiga +
+C; or in any editor that uses the clipboard) can be pasted on the Mac. Umlauts
+and other accented letters and the line ends are converted (Mac Roman <->
+ISO-8859-1, CR <-> LF); characters the other side lacks become plain spellings
+("1/2", "TM", "..."). Text only, up to 256 KB each way; pictures are not shared
+yet. Mac programs built on TextEdit (SimpleText, the Finder's name fields) take
+at most 32 KB, and the Finder's Show Clipboard shows less than that. Works in a
+window and on an own screen. Setting: **Clipboard** (on by default; page
+Network & Sound), pref `clipboard`; `noclipconversion true` keeps the
+characters unconverted.
+
+**Drag and drop.** Drag icons from Workbench onto the Mac window:
+
+- a Mac disk or CD image is **mounted read-only** on the Mac desktop, like a
+  double-click in the Mount tab: `.iso`, `.toast`, `.cdr`, `.cue`, `.hfv`,
+  `.hfs`, `.dc42`, `.dmg` always; `.img`, `.dsk`, `.bin` and other names only
+  when the file holds a Mac partition map, an HFS volume or a DiskCopy image
+  (an Amiga hardfile or any other file is copied instead);
+- any other file is **copied** into the folder **Dropped** of the Mac volume
+  **Amiga** (on the Amiga: `Amitosh/Shared/Dropped`). A name that is taken
+  gets " 2", " 3" ...;
+- a drawer is copied with everything in it (icons left out), if it holds at
+  most 2000 files and 64 MB; bigger drawers and whole disks are refused.
+
+The window title says what happens ("copying X, 45%", then a summary for a few
+seconds); the log lines start with `DROP`. If the Finder does not show a new
+file yet, close and open the Dropped window. Drag and drop needs **a window on
+Workbench**: Workbench cannot drop icons on an own screen. Setting: **Drop
+files on the Mac window** (on by default), pref `appdrop`; pref `dropdir`
+chooses another drawer for the copies.
 
 ### Amitosh Control and the Mount tab
 
@@ -169,6 +208,35 @@ to `ENV:Amitosh_prefs` and `ENVARC:Amitosh_prefs` while Amitosh is not running
 have it on). It adds `PROF` and `CPU` lines to the log. To turn logging off,
 create `ENVARC:Amitosh-NoLog` and restart the Amiga.
 
+## New in 0.2.1
+
+Where a fix was checked: "FS-UAE" is FS-UAE with a 68040 and no MMU running
+the 68040 build, "Amigo" the Amigo emulator with a 68060 running the 68060
+build, both AmigaOS 3.2.3. Nothing here has run on a real Amiga yet.
+
+| Change | Verified where |
+|---|---|
+| Text clipboard both ways (Mac Roman <-> ISO-8859-1, CR <-> LF, 256 KB limit), in a process of its own so a busy clipboard never stops the Mac | Amigo, Mac OS 8.0 and 7.5.5: Amiga -> Mac into the Finder (Show Clipboard, name fields) and SimpleText; Mac -> Amiga from the Finder and SimpleText (several lines, umlauts); window and own screen |
+| Drag and drop from Workbench onto the Mac window: images mounted read-only, files and drawers copied to "Dropped" | Amigo, Mac OS 8.0 and 7.5.5: floppy image mounted (also during the boot and behind a modal alert), text and binary files, a drawer; drawer over 64 MB and whole disk refused; quit during a 156 MB copy stops it and leaves nothing behind. Several icons in one drop: not run (our input tool cannot hold Shift during a drag) |
+| Settings: "Clipboard" and "Drop files on the Mac window" in both settings windows | Amigo: MUI and GadTools, saved and read back |
+| No more long wait before the Happy Mac: the ROM no longer waits for a SCSI disk that cannot come | Amigo, Mac OS 8.0: ROM start to System 2 s (was 16 to 17 s); FS-UAE about 7 s, as before |
+| PRAM is kept: the ROM's check of the saved PRAM failed and it was cleared at every start | FS-UAE, Mac OS 8.0 and 8.1: values in the saved PRAM survive Special > Restart and Shut Down; log `signature NuMc` on every start |
+| Special > Restart works (was Sad Mac `0000000F` / `0000000A`) | FS-UAE, Mac OS 8.0 and 8.1: back to the Finder, then Shut Down as usual |
+| Mac OS 8.1 with its Startup Items no longer resets the whole Amiga: the Mac overwrote address 4 (ExecBase); Amitosh puts it back | FS-UAE, Mac OS 8.1 with Mac OS Setup Assistant: the Amiga stays up (the log counts the overwrites). The Mac itself still stops there (Known problems) |
+| No more occasional divide-by-zero or hang early in the boot (a garbage screen mode read from PRAM) | FS-UAE: 20 cold starts with fresh PRAM (10 x Mac OS 8.0, 10 x 8.1) all reached the Finder and quit cleanly; before the fix 5 of 20 hung |
+| PPP control panel opens (the Appearance Extension drew a button ring for a window that does not exist and jumped to address 0) | FS-UAE: Mac OS 8.0 and 8.1, the PPP window opens. On 8.1 it still crashed until the release test; the patch now also recognises 8.1's version of that code |
+| Built-in NAT (`ether nat`) hardened: a Mac frame over 1514 bytes is refused instead of overflowing an Amiga buffer, and more checks found with host tests | FS-UAE, Mac OS 8.0: Netscape 3 on frogfind.com (search, news, weather, an article) for several minutes, no NAT error, clean quit. The reported iCab crash on PiStorm was not reproduced here, so it is not confirmed fixed |
+| A divide by zero, `CHK` or `TRAPV` in Mac code goes to the Mac (an error dialog) instead of stopping Amitosh | FS-UAE: with the old PRAM bug the boot's divide by zero went to the Mac (it restarted) and no longer stopped Amitosh |
+| A Mac `TRAP #n` no longer leaves 4 bytes on the supervisor stack | built and run; on Amigo the supervisor stack still grows by 4 bytes on some runs, so this was not the whole leak (Known problems) |
+| SCSI units 1 to 7 and floppy units other than 0 can be chosen (`scsiN`, floppy prefs were all read as unit 0), crash report values fixed | host check of every format string (`make test`); a second SCSI unit was not run |
+| The Finder shows a newly mounted or renamed Amiga drive in the "Amiga" window by itself | FS-UAE and Amigo, Mac OS 8.0: `Relabel` of RAM Disk shows up in the open window |
+| Several HFS partitions in one disk image: each one mounts | FS-UAE, Mac OS 8.0: an image with two HFS partitions opened from the Mount tab, both volumes on the desktop; the row's Eject removes both |
+| Mount tab: the click after a double-click no longer selects a row in the new list | FS-UAE and Amigo, Mac OS 8.0: "Selected: (none)" after a double-click opens a drive; on Amigo a double-click on an image mounts it and the row's Eject removes it |
+| A colour window too big for the Workbench (PAL 256 lines) opens an own screen instead of showing only the top left part | not run |
+| Quit gives back 128 KB that every run used to keep | Amigo: free memory the same after three start / Shut Down cycles (was 128 KB less each time) |
+| Drag and drop also starts on a slow, busy machine | FS-UAE 68020: "appdrop: on" (before: "the drop process did NOT start") |
+| Video driver calls traced in the log and in `Amitosh.crash`, for boot problems | every start |
+
 ## New in 0.2.0
 
 | Change | Verified where |
@@ -181,14 +249,19 @@ create `ENVARC:Amitosh-NoLog` and restart the Amiga.
 
 ## Known problems
 
-- **Mac OS 8.1 can reset the whole Amiga** at boot while the installer's two
-  Startup Items (Mac OS Setup Assistant, ConvertAICK) are present. Move them to
-  "Disabled Startup Items". Cause unknown.
-- **Mac OS 8.1 Special > Restart** gives a Sad Mac (`0000000F` / `0000000A`); Shut Down works.
+- **Mac OS 8.1 stops at boot** while the installer's Startup Items (Mac OS
+  Setup Assistant, ConvertAICK) are present: the Mac runs a privileged
+  instruction Amitosh does not emulate (LocalTalk code) and Amitosh stops with
+  a crash report. Since 0.2.1 the Amiga stays up. Move those items to
+  "Disabled Startup Items".
+- **Supervisor stack:** the log line `supervisor stack N bytes in use` still
+  grows by 4 bytes on some runs when Amitosh is started again in the same Amiga
+  session (from 12 to 28 bytes over a series of runs on Amigo). Harmless so far; a reboot
+  resets it.
+- **68020:** on FS-UAE with a 68020 the 68020 build stops at the Mac's first
+  video driver calls (Mac OS 7.5.5; 0.2.0 does the same). Not yet understood.
 - Settlers II shows a blank window on Mac OS 8.1 (it reaches its menu on 8.0).
   CD games need "No CD-ROM" off (`nocdrom false`).
-- Opening the PPP control panel on Mac OS 8.0 crashed the Mac on FS-UAE (also
-  in 0.1.19).
 - With the older **PrepareEmul** reservation our emulated test Amiga hung at the quit hotkey;
   quit with Shut Down. The `A1200` switch of Prepare Amitosh hangs that machine at
   its restart: do not use it.
@@ -199,9 +272,7 @@ create `ENVARC:Amitosh-NoLog` and restart the Amiga.
 - The Mac uses 100 % CPU when idle unless "Sleep when idle" (experimental) is on.
 - Mac OS 8's Shared Library Manager is handled on a 68060; on a 68040 it is
   untested (remove that extension if the Mac freezes).
-- A hard disk image with several partitions mounts only the first; mounting a
-  hard disk image at run time has not been tested.
-- A Workbench screen too small for the window shows only its top left part.
+- Mounting a hard disk image at run time has not been tested.
 - Never run: AHI sound, SANA-II network cards, the ARexx scripts in
   `Amitosh/Scripts`.
 
@@ -209,7 +280,7 @@ The full working list is [docs/BACKLOG.md](docs/BACKLOG.md).
 
 ## Roadmap
 
-- **0.2.1:** drag and drop from Workbench onto the Amitosh window (files copied
+- **0.2.1 (this release):** drag and drop from Workbench onto the Amitosh window (files copied
   to the Mac, disk images mounted), and the clipboard in both directions for
   text.
 - **Quality of life, not scheduled:** a "Send report" button, a clean quit from
@@ -258,7 +329,7 @@ Or copy the files into `vendor/` by hand.
     make test             # host-side tests; every one must pass
 
 The result is `build/<cpu>/Amitosh`, plus `PrepareEmul` (shipped as Prepare
-Amitosh) and `Launcher`. `scripts/package.sh 0.2.0` builds all three CPUs and
+Amitosh) and `Launcher`. `scripts/package.sh 0.2.1` builds all three CPUs and
 the release archive (it needs an LhA archiver; see
 [docs/RELEASE.md](docs/RELEASE.md)).
 

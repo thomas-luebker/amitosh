@@ -54,6 +54,7 @@
 #include "serial.h"
 #include "ether.h"
 #include "clip.h"
+#include "appdrop_amiga.h"
 #include "emul_op.h"
 #include "agent.h"
 #include "rom_patches.h"
@@ -77,7 +78,7 @@ int __nocommandline = 1;			// Disable command line parsing
 
 // Constants
 static const char ROM_FILE_NAME[] = "ROM";
-#define AMITOSH_VERSION "0.2.0"	// the release version: also dist-src/README.txt, TESTGUIDE.txt, README.md
+#define AMITOSH_VERSION "0.2.1"	// the release version: also dist-src/README.txt, TESTGUIDE.txt, README.md
 static const char __ver[] = "$VER: " VERSION_STRING " " __DATE__;
 static const int SCRATCH_MEM_SIZE = 65536;
 
@@ -188,6 +189,7 @@ extern "C" {
 extern "C" void hlog_flush_deferred(void);
 #include "profile_amiga.h"
 #include "crash_logic.h"
+#include "abs4_guard.h"
 extern "C" int hlog_deferred_copy(char *dst, int max);
 extern "C" void mlog(const char *, ...);
 
@@ -221,6 +223,7 @@ extern "C" void IllInstrHandler(trap_regs *regs);
 extern "C" void PrivViolHandler(trap_regs *regs);
 extern "C" void TrapCrashHandler(trap_regs *regs);
 extern "C" { uint32 CrashVector = 0; }	// set by asm_support for unexpected traps
+extern "C" { volatile uint32 FlineMacCount = 0, FlineMacPC = 0; }	// F-line exceptions handed to the Mac (asm_support)
 static void crash_report(const char *what, trap_regs *r);
 #ifdef AMITOSH_TRACE
 static void trace_init(void);
@@ -309,6 +312,62 @@ extern "C" void AlineTestLoop(uint32 n);
 extern "C" void AlineTestStub(void);
 static uint8 *aline_blob = NULL;
 #define ALINE_CODE 20
+
+// AbsExecBase guard (abs4_guard.h): a stub in front of every CPU vector puts
+// ExecBase back at address 4 when the Mac has overwritten it
+extern "C" { volatile uint32 Abs4Count = 0, Abs4Last = 0; }	// heartbeat log
+static uint8 *abs4_block = NULL;
+static uint32 abs4_old[ABS4_VEC_LAST + 1];
+
+static void install_abs4_guard(void)
+{
+	uint8 *b = (uint8 *)AllocMem((ABS4_VEC_LAST + 1) * ABS4_STUB_SIZE, MEMF_PUBLIC | MEMF_CLEAR);
+	if (!b) {
+		hlog("INIT abs4 guard: out of memory");
+		return;
+	}
+	int n = 0;
+	Disable();
+	for (int v = ABS4_VEC_FIRST; v <= ABS4_VEC_LAST; v++) {
+		abs4_old[v] = VecGet(v * 4);
+		if (abs4_wrap(abs4_old[v]))
+			abs4_stub(b + v * ABS4_STUB_SIZE, (uint32)SysBase, (uint32)&Abs4Last, (uint32)&Abs4Count, abs4_old[v]);
+	}
+	CacheClearU();
+	for (int v = ABS4_VEC_FIRST; v <= ABS4_VEC_LAST; v++)
+		if (abs4_wrap(abs4_old[v])) {
+			VecSet(v * 4, (uint32)(b + v * ABS4_STUB_SIZE));
+			n++;
+		}
+	Enable();
+	abs4_block = b;
+	hlog("INIT abs4 guard: ExecBase %lx kept at address 4 by %ld vector stubs at %lx", (ULONG)SysBase, (long)n, (ULONG)b);
+}
+
+static void remove_abs4_guard(void)
+{
+	if (!abs4_block)
+		return;
+	uint8 *b = abs4_block;
+	abs4_block = NULL;
+	int kept = 0;
+	Disable();
+	*(volatile uint32 *)4 = (uint32)SysBase;
+	for (int v = ABS4_VEC_FIRST; v <= ABS4_VEC_LAST; v++) {
+		if (!abs4_wrap(abs4_old[v]))
+			continue;
+		if (VecGet(v * 4) == (uint32)(b + v * ABS4_STUB_SIZE))
+			VecSet(v * 4, abs4_old[v]);
+		else
+			kept++;				// someone chained on top of us: the stub has to stay
+	}
+	CacheClearU();
+	Enable();
+	hlog("QUIT abs4 guard: the Mac overwrote address 4 %lu times (last value %lx)%s", (unsigned long)Abs4Count,
+		(unsigned long)Abs4Last, kept ? ", vectors taken over, stubs left in memory" : "");
+	if (!kept)
+		FreeMem(b, (ABS4_VEC_LAST + 1) * ABS4_STUB_SIZE);
+}
 
 static void install_aline_hook(void)
 {
@@ -524,7 +583,7 @@ int main(int argc, char **argv)
 	srand(ds.ds_Tick);
 
 	// Print some info
-	printf(GetString(STR_ABOUT_TEXT1), VERSION_MAJOR, VERSION_MINOR);
+	printf(GetString(STR_ABOUT_TEXT1), (long)VERSION_MAJOR, (long)VERSION_MINOR);
 	printf(" %s\n", GetString(STR_ABOUT_TEXT2));
 
 	// Open libraries
@@ -739,6 +798,7 @@ int main(int argc, char **argv)
 	hlog("INIT InitAll done");
 	agent_init();
 	hlog("INIT agent_init done");
+	AppDropInit();		// pref appdrop: drag and drop from Workbench (needs the prefs of agent_init)
 
 	// Move VBR away from 0 if neccessary
 	hlog("INIT MoveVBR");
@@ -754,6 +814,9 @@ int main(int argc, char **argv)
 
 	if (CPUType >= 4)
 		emulop_test();
+
+	// The Mac owns address 4: keep exec's pointer there (Mac OS 8.1 Setup Assistant)
+	install_abs4_guard();
 
 	hlog("INIT clearing low memory, installing handlers");
 	memset((UBYTE *) 8, 0, 0x2000-8);
@@ -1049,6 +1112,7 @@ void QuitEmulator(void)
 	SuperRemove();
 	remove_aline_hook();
 	MainTask->tc_TrapCode = OldTrapHandler;
+	remove_abs4_guard();
 	hlog("QUIT handlers removed, closing down");
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("QUIT handlers removed\n");
@@ -1064,6 +1128,7 @@ void QuitEmulator(void)
 	remove_cas2_hook();
 	ExitAll();
 	ChipListCheck("QUIT drivers closed");
+	AppDropExit();		// after the presenter process (in ExitAll) stopped sending it drops
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("QUIT ExitAll done\n");
 #endif
@@ -1789,8 +1854,8 @@ extern "C" void TraceTrap(uint32 *frame)
 			kprintf("CPUSHA#1500 pc %lx usp %lx vec28 %lx m6F4 %lx\n", pc, (uint32)usp, *(const uint32 *)0x28, *(const uint32 *)0x6f4);
 			const uint16 *c = (const uint16 *)((pc & ~1) - 128);
 			for (int i = 0; i < 96; i += 8)
-				kprintf("CODE@%lx: %04x %04x %04x %04x %04x %04x %04x %04x\n", (uint32)(c + i),
-					c[i], c[i+1], c[i+2], c[i+3], c[i+4], c[i+5], c[i+6], c[i+7]);
+				kprintf("CODE@%lx: %04lx %04lx %04lx %04lx %04lx %04lx %04lx %04lx\n", (uint32)(c + i),
+					(unsigned long)c[i], (unsigned long)c[i+1], (unsigned long)c[i+2], (unsigned long)c[i+3], (unsigned long)c[i+4], (unsigned long)c[i+5], (unsigned long)c[i+6], (unsigned long)c[i+7]);
 			for (int i = 0; i < 16; i += 4)
 				kprintf("STK %lx %lx %lx %lx\n", usp[i], usp[i+1], usp[i+2], usp[i+3]);
 		}
@@ -1809,8 +1874,8 @@ extern "C" void TraceTrap(uint32 *frame)
 				uint32 ret = usp[i];
 				if (ret >= RAMBaseMac + 16 && ret < ROMBaseMac + ROMSize && !(ret & 1)) {
 					const uint16 *c = (const uint16 *)ret - 8;
-					kprintf("CODE@%lx: %04x%04x %04x%04x %04x%04x %04x%04x | %04x%04x\n", ret,
-						c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9]);
+					kprintf("CODE@%lx: %04lx%04lx %04lx%04lx %04lx%04lx %04lx%04lx | %04lx%04lx\n", ret,
+						(unsigned long)c[0], (unsigned long)c[1], (unsigned long)c[2], (unsigned long)c[3], (unsigned long)c[4], (unsigned long)c[5], (unsigned long)c[6], (unsigned long)c[7], (unsigned long)c[8], (unsigned long)c[9]);
 				}
 			}
 		}
@@ -1960,20 +2025,31 @@ static void crash_report(const char *what, trap_regs *r)
 	unsigned long lo, size;
 	int code_ok = crash_range(pc & ~1, &lo, &size) && (pc & ~1) + 12 <= lo + size;
 	const uint16 *code = (const uint16 *)(pc & ~1);
-	int n = sprintf(crash_buf,
+	// sprintf here is amiga.lib's (RawDoFmt): every argument needs an l format and
+	// a long, and its return value is not the length. Before, n was a pointer-sized
+	// number, so the report went on writing memory until the size limit (2 MB, once
+	// 1.4 GB before the limit), with a header whose values were shifted by 16 bits.
+	sprintf(crash_buf,
 		"Amitosh crash: %s (vector %ld)\n"
 		"Amitosh " AMITOSH_VERSION "\n"
-		"pc %08lx  sr %04x  rom %08lx+%lx  ram %08lx+%lx\n",
-		what, CrashVector,
-		pc, r->sr, ROMBaseMac, ROMSize, RAMBaseMac, RAMSize);
+		"pc %08lx  sr %04lx  rom %08lx+%lx  ram %08lx+%lx\n",
+		what, (long)CrashVector,
+		(unsigned long)pc, (unsigned long)r->sr, (unsigned long)ROMBaseMac, (unsigned long)ROMSize,
+		(unsigned long)RAMBaseMac, (unsigned long)RAMSize);
+	int n = strlen(crash_buf);
 	if (code_ok)
-		n += sprintf(crash_buf + n, "code %04x %04x %04x %04x %04x %04x\n",
-			code[0], code[1], code[2], code[3], code[4], code[5]);
+		sprintf(crash_buf + n, "code %04lx %04lx %04lx %04lx %04lx %04lx\n",
+			(unsigned long)code[0], (unsigned long)code[1], (unsigned long)code[2],
+			(unsigned long)code[3], (unsigned long)code[4], (unsigned long)code[5]);
 	else
-		n += sprintf(crash_buf + n, "code: pc outside Mac RAM/ROM, not read\n");
-	n += sprintf(crash_buf + n, "last EmulOp %04x, %ld EmulOps so far\n", (uint16)emul_op_last, emul_op_count);
-	for (int i = 0; i < 8; i++)
-		n += sprintf(crash_buf + n, "d%d %08lx  a%d %08lx\n", i, r->d[i], i, r->a[i]);
+		sprintf(crash_buf + n, "code: pc outside Mac RAM/ROM, not read\n");
+	n += strlen(crash_buf + n);
+	sprintf(crash_buf + n, "last EmulOp %04lx, %ld EmulOps so far\n", (unsigned long)(uint16)emul_op_last, (long)emul_op_count);
+	n += strlen(crash_buf + n);
+	for (int i = 0; i < 8; i++) {
+		sprintf(crash_buf + n, "d%ld %08lx  a%ld %08lx\n", (long)i, (unsigned long)r->d[i], (long)i, (unsigned long)r->a[i]);
+		n += strlen(crash_buf + n);
+	}
 
 	mlog("ERROR crash: %s, vector %ld, pc %08lx (PROGDIR:Amitosh.crash)", what, (long)CrashVector, (long)pc);
 	kprintf("%s", crash_buf);
@@ -1991,6 +2067,8 @@ static void crash_report(const char *what, trap_regs *r)
 			static const char *const names[7] = {"at a0", "at a1", "at a2", "at a3", "at a4", "at a5", "at a6"};
 			crash_dump(names[i], r->a[i], 0, CRASH_AREG_BYTES);
 		}
+		crash_puts("\nvideo driver calls (oldest first)\n");
+		crash_put((const char *)crash_io, VideoTraceFormat((char *)crash_io, sizeof(crash_io)));
 		int q = hlog_deferred_copy((char *)crash_io, sizeof(crash_io));
 		if (q > 0) {
 			crash_puts("\nlog lines not yet written\n");
@@ -2034,8 +2112,8 @@ void __saveds IllInstrHandler(trap_regs *r)
 			uint32 ret = sp[i];
 			if (ret >= RAMBaseMac + 32 && ret < ROMBaseMac + ROMSize && !(ret & 1)) {
 				const uint16 *c = (const uint16 *)ret - 12;
-				kprintf("CODE %lx [%ld]: %04x%04x %04x%04x %04x%04x %04x%04x %04x%04x %04x%04x | %04x%04x\n", ret, (long)i * 4,
-					c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9], c[10], c[11], c[12], c[13]);
+				kprintf("CODE %lx [%ld]: %04lx%04lx %04lx%04lx %04lx%04lx %04lx%04lx %04lx%04lx %04lx%04lx | %04lx%04lx\n", ret, (long)i * 4,
+					(unsigned long)c[0], (unsigned long)c[1], (unsigned long)c[2], (unsigned long)c[3], (unsigned long)c[4], (unsigned long)c[5], (unsigned long)c[6], (unsigned long)c[7], (unsigned long)c[8], (unsigned long)c[9], (unsigned long)c[10], (unsigned long)c[11], (unsigned long)c[12], (unsigned long)c[13]);
 			}
 		}
 		kprintf("LOW 0 %lx 4 %lx\n", *(volatile uint32 *)0, *(volatile uint32 *)4);
@@ -2073,9 +2151,11 @@ void __saveds IllInstrHandler(trap_regs *r)
 		in_emulop--;
 		r->pc += 2;
 
-		// Restore interrupts
+		// Restore interrupts. RESET replaces the ROM's move #$2700,sr at $8C:
+		// a Special > Restart must not come back with interrupts enabled
+		// while the ROM rebuilds the vectors.
 		prof_op = outer_op;
-		EmulatedSR = sr;
+		EmulatedSR = opcode == M68K_EMUL_OP_RESET ? (uint16)0x2700 : sr;
 		if ((EmulatedSR & 0x0700) == 0 && InterruptFlags)
 			Signal(MainTask, IRQSigMask);
 	}

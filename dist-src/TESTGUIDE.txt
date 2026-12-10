@@ -1,7 +1,20 @@
-Amitosh 0.2.0 - TEST GUIDE
+Amitosh 0.2.1 - TEST GUIDE
 ==========================
 
 Install and first start: README.txt.
+
+NEW IN 0.2.1: the clipboard (text) is shared between the Mac and the Amiga,
+and icons dragged from Workbench onto the Mac window are mounted (disk
+images) or copied to the Mac (other files). Tested on an emulated 68060 with
+Mac OS 8.0 and 7.5.5; never on real hardware. Please try: section 9.
+Also fixed in 0.2.1 (emulated 68040/68060, Mac OS 8.0 and 8.1): PRAM is kept
+(change a control panel setting, Restart, check it is still set), Special >
+Restart works, no long wait before the Happy Mac, the PPP control panel opens,
+Mac OS 8.1 with its Startup Items no longer resets the Amiga (the Mac itself
+still stops there: move them to "Disabled Startup Items"), a new or renamed
+Amiga drive shows in the open "Amiga" window, every HFS partition of an image
+mounts, oversized frames are refused by the built-in NAT. Please tell us if
+any of these misbehaves on your machine, and send the log.
 
 NEW IN 0.2.0: a fix for a freeze on PiStorm. A tester's 0.1.19 log stopped
 while the Mac closed the serial port; as far as we can tell from the code,
@@ -85,6 +98,15 @@ c) Quit with Special > Shut Down. If something went wrong, send
    morepatches   false    EXPERIMENTAL: two more System patches  emulator
                           (AppleTalk driver, SCSI; try against
                           freezes)
+   clipboard     true     text clipboard shared with the Amiga   emulator
+                          (checkbox "Clipboard")
+   noclipconversion false the clipboard keeps the characters as  not run
+                          they are (no umlaut conversion)
+   appdrop       true     icons dropped on the Mac window        emulator
+                          (checkbox "Drop files on the Mac
+                          window"; window mode only)
+   dropdir       (empty)  drawer for dropped files; empty =      not run
+                          Dropped in Amitosh/Shared
 
    A saved "frameskip 6" (an old default) is read as 2.
    Size changes in Monitors work after your first click or key press.
@@ -140,11 +162,23 @@ c) Quit with Special > Shut Down. If something went wrong, send
    - The Mac uses 100 % CPU when idle (unless "Sleep when idle" is on).
    - Own screen: other programs' requesters can hang the Amiga (seen on the
      emulator). Use a window if that happens.
-   - A Workbench too small for a colour window shows only its top left part.
+   - A Workbench too small for a colour window now opens an own screen
+     (untested; tell us what you see).
+   - 68020 (and 68030): on an emulated 68020 our build did not reach the Mac
+     desktop. If you have such a machine, please try and send the log.
+   - Mac OS 8.1 with the Setup Assistant in Startup Items: the Mac stops
+     (the Amiga stays up). Move it to "Disabled Startup Items".
    - Mac OS 8 "Shared Library Manager" is handled on a 68060; on a 68040 it is
      untested (if it freezes, remove that extension).
-   - A hard disk image with several partitions mounts only the first.
    - Vampire and 68030 or lower: not tested.
+   - Clipboard: text only (no pictures yet), 256 KB at most. Mac programs
+     built on TextEdit (SimpleText, the Finder) take at most 32 KB; the
+     Finder's "Show Clipboard" says "not enough memory" for long texts.
+   - Drag and drop works in a window only, not on an own screen.
+   - New files in "Dropped" may show in the Finder only after you close and
+     reopen its window.
+   - File names written by the Mac into the volume "Amiga" keep Mac
+     characters: an umlaut in a Mac file name looks wrong on the Amiga.
 
 8. NETWORK: BROWSE THE WEB FROM THE MAC (built-in NAT, no network card)
    Needs a running TCP/IP stack on the Amiga (Roadshow, AmiTCP, Miami, ...).
@@ -165,3 +199,28 @@ c) Quit with Special > Shut Down. If something went wrong, send
    DHCP, DNS and pages at about 50 KB/s. Please report: your TCP/IP stack,
    whether a page loads, roughly how fast, and SYS:Amitosh-Host.log if the
    Mac or the Amiga hangs.
+
+9. CLIPBOARD AND DRAG AND DROP (new in 0.2.1)
+   Clipboard (text only; pictures come later):
+   [ ] Copy text in SimpleText (or any Mac program), paste it on the Amiga
+       (in a Shell window: Right Amiga V; or an editor that uses the
+       clipboard). Umlauts and line ends right?
+   [ ] Copy text on the Amiga (mark it in a Shell window, Right Amiga C),
+       paste it in SimpleText with Edit > Paste.
+   [ ] A long text (some 100 KB): does the Mac stay responsive? Over 256 KB
+       nothing is copied (log line "CLIP ... limit").
+   [ ] On an own screen too.
+   Drag and drop (window on Workbench; an own screen cannot take icons):
+   [ ] Drop a text file from Workbench on the Mac window. The window title
+       says what happens. Open the volume "Amiga", folder "Dropped".
+   [ ] Drop a disk image (.iso, .dsk, .img, .hfv): it appears on the Mac
+       desktop, read-only.
+   [ ] Drop a drawer: copied with what is in it (icons are left out).
+       A drawer over 64 MB or 2000 files is refused (title and log say so).
+   [ ] Drop several icons at once (Shift-click them, then drag). We could
+       not try this one ourselves.
+   [ ] Drop a big file and quit the Mac while it copies: nothing half
+       copied should be left in "Dropped".
+   The log lines start with "CLIP" and "DROP" (RAM:Amitosh-Host.log; the
+   DROP lines also in the Agent tab of Amitosh Control). Please send the log
+   either way.

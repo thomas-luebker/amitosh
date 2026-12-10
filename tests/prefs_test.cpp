@@ -90,6 +90,7 @@ int main()
 	strcpy(a.screen, "scr/50051000");
 	a.memory_mb = 64; a.sound = SOUND_PAULA; a.agent = 1;
 	a.modeswitch = a.idlewait = a.remote = 1;
+	a.clipboard = a.appdrop = 1;
 	strcpy(a.config, "Mac8");
 	save(&a);
 	CHECK(saves == 1);
@@ -101,6 +102,7 @@ int main()
 	CHECK(b.memory_mb == 64 && b.sound == SOUND_PAULA && b.agent == 1);
 	CHECK(PrefsFindString("sound") == NULL);		/* Paula = no item */
 	CHECK(b.modeswitch == 1 && b.idlewait == 1 && b.remote == 1);
+	CHECK(b.clipboard == 1 && b.appdrop == 1);
 	CHECK(strcmp(b.config, "Mac8") == 0);
 	CHECK(!PrefsFindBool("assistant"));
 
@@ -128,13 +130,14 @@ int main()
 	}
 
 	/* switches off and fields cleared are really cleared; disk order follows the list */
-	a.sound = SOUND_OFF; a.agent = 0; a.modeswitch = a.idlewait = a.remote = 0; a.floppy[0] = 0; a.shared[0] = 0; a.ether[0] = 0;
+	a.sound = SOUND_OFF; a.agent = 0; a.modeswitch = a.idlewait = a.remote = 0; a.clipboard = a.appdrop = 0; a.floppy[0] = 0; a.shared[0] = 0; a.ether[0] = 0;
 	strcpy(a.disks[0], "Work:Mac/Data.hdf"); strcpy(a.disks[1], "Work:Mac/System.hdf");
 	a.disk_count = 2;
 	apply(&a);
 	load(&b);
 	CHECK(b.sound == SOUND_OFF && b.agent == 0);
 	CHECK(b.modeswitch == 0 && b.idlewait == 0 && b.remote == 0);
+	CHECK(b.clipboard == 0 && b.appdrop == 0 && !PrefsFindBool("clipboard") && !PrefsFindBool("appdrop"));
 	CHECK(b.floppy[0] == 0 && b.shared[0] == 0 && b.ether[0] == 0);
 	CHECK(b.disk_count == 2 && strcmp(b.disks[0], "Work:Mac/Data.hdf") == 0);
 	CHECK(PrefsFindString("disk", 2) == NULL);		/* the third disk item is gone */

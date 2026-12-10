@@ -23,6 +23,7 @@
 
 extern void ExtFSInit(void);
 extern void ExtFSExit(void);
+extern void ExtFSInterrupt(void);		// 1 Hz: keep the volume modification date current
 
 extern void InstallExtFS(void);
 

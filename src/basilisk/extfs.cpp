@@ -114,6 +114,56 @@ static char FS_NAME[32], VOLUME_NAME[32];
 static const char *RootPath;
 static bool ready = false;
 static struct stat root_stat;
+#if defined(AMIGA) || defined(__amigaos__)
+extern "C" void hlog(const char *, ...);
+#endif
+static uint32 our_vcb = 0;		// our VCB while mounted (0 = none)
+static uint32 root_check_ticks = 0;	// Mac Ticks of the last root_mtime_refresh() stat
+
+/*
+ *  The Finder only rescans an open window when the volume's modification date
+ *  (vcbLsMod / ioVLsMod) has changed. The root's date was taken once at mount, so a
+ *  folder that appeared on the host side (a new Amiga volume in "All Amiga drives",
+ *  a file written by an Amiga program) stayed invisible until the window was
+ *  reopened. Stat the root again, at most once a second, and keep the VCB in step.
+ */
+static void root_mtime_refresh(void)
+{
+	if (!ready)
+		return;
+	uint32 now = ReadMacInt32(0x16a);	// Ticks
+	if (root_check_ticks && now - root_check_ticks < 60)
+		return;
+	root_check_ticks = now ? now : 1;
+	struct stat st;
+#if defined(AMIGA) || defined(__amigaos__)
+	// no "insert volume" requester when the shared folder's volume went away
+	struct Process *me_ = (struct Process *)FindTask(NULL);
+	APTR oldwin_ = me_->pr_WindowPtr;
+	me_->pr_WindowPtr = (APTR)-1;
+	int st_ = stat(RootPath, &st);
+	me_->pr_WindowPtr = oldwin_;
+#else
+	int st_ = stat(RootPath, &st);
+#endif
+	if (st_ || !S_ISDIR(st.st_mode))
+		return;
+	if (st.st_mtime > root_stat.st_mtime) {
+		root_stat.st_mtime = st.st_mtime;
+#if defined(AMIGA) || defined(__amigaos__)
+		hlog("EXTFS the shared root changed: volume date moved on");
+#endif
+	}
+	if (our_vcb)
+		WriteMacInt32(our_vcb + vcbLsMod, TimeToMacTime(root_stat.st_mtime));
+}
+
+// The Finder reads the date while it idles, without calling us: look once a second
+void ExtFSInterrupt(void)
+{
+	if (our_vcb)
+		root_mtime_refresh();
+}
 
 // File system ID/media type
 const int16 MY_FSID = EMULATOR_ID_2;
@@ -399,7 +449,7 @@ static void strn2cstr(char *dst, const char *src, int size)
 
 static int16 errno2oserr(void)
 {
-	D(bug(" errno %08x\n", errno));
+	D(bug(" errno %08lx\n", (unsigned long)errno));
 	switch (errno) {
 		case ENOTDIR:
 			return dirNFErr;
@@ -531,7 +581,7 @@ void InstallExtFS(void)
 	// FSM present?
 	r.d[0] = gestaltFSAttr;
 	Execute68kTrap(0xa1ad, &r);	// Gestalt()
-	D(bug("FSAttr %d, %08x\n", r.d[0], r.a[0]));
+	D(bug("FSAttr %ld, %08lx\n", (long)r.d[0], (unsigned long)r.a[0]));
 	if ((r.d[0] & 0xffff) || !(r.a[0] & (1 << gestaltHasFileSystemManager))) {
 		printf("WARNING: No FSM present, disabling ExtFS\n");
 		return;
@@ -540,7 +590,7 @@ void InstallExtFS(void)
 	// Yes, version >=1.2?
 	r.d[0] = gestaltFSMVersion;
 	Execute68kTrap(0xa1ad, &r);	// Gestalt()
-	D(bug("FSMVersion %d, %08x\n", r.d[0], r.a[0]));
+	D(bug("FSMVersion %ld, %08lx\n", (long)r.d[0], (unsigned long)r.a[0]));
 	if ((r.d[0] & 0xffff) || (r.a[0] < 0x0120)) {
 		printf("WARNING: FSM <1.2 found, disabling ExtFS\n");
 		return;
@@ -738,7 +788,7 @@ void InstallExtFS(void)
 
 	// Add drive to drive queue
 	drive_number = FindFreeDriveNumber(1);
-	D(bug(" adding drive %d\n", drive_number));
+	D(bug(" adding drive %ld\n", (long)drive_number));
 	r.d[0] = (drive_number << 16) | (DiskRefNum & 0xffff);
 	r.a[0] = fs_data + fsDrvStatus + dsQLink;
 	Execute68kTrap(0xa04e, &r);	// AddDrive()
@@ -757,7 +807,7 @@ void InstallExtFS(void)
 	r.a[0] = fs_data + fsFSD;
 	r.d[0] = 0;					// InstallFS
 	Execute68kTrap(0xa0ac, &r);	// FSMDispatch()
-	D(bug(" InstallFS() returned %d\n", r.d[0]));
+	D(bug(" InstallFS() returned %ld\n", (long)r.d[0]));
 
 	// Enable HFS component
 	D(bug(" enabling HFS component\n"));
@@ -767,7 +817,7 @@ void InstallExtFS(void)
 	r.d[4] = MY_FSID;
 	r.d[0] = 5;					// SetFSInfo
 	Execute68kTrap(0xa0ac, &r);	// FSMDispatch()
-	D(bug(" SetFSInfo() returned %d\n", r.d[0]));
+	D(bug(" SetFSInfo() returned %ld\n", (long)r.d[0]));
 
 	// Mount volume
 	D(bug(" mounting volume\n"));
@@ -777,7 +827,7 @@ void InstallExtFS(void)
 	r.a[0] = fs_data + fsPB;
 	r.d[0] = 0x41;				// PBVolumeMount
 	Execute68kTrap(0xa260, &r);	// HFSDispatch()
-	D(bug(" PBVolumeMount() returned %d\n", r.d[0]));
+	D(bug(" PBVolumeMount() returned %ld\n", (long)r.d[0]));
 	return;
 
 fsdat_error:
@@ -792,7 +842,7 @@ fsdat_error:
 
 int16 ExtFSComm(uint16 message, uint32 paramBlock, uint32 globalsPtr)
 {
-	D(bug("ExtFSComm(%d, %08lx, %08lx)\n", message, paramBlock, globalsPtr));
+	D(bug("ExtFSComm(%ld, %08lx, %08lx)\n", (long)message, paramBlock, globalsPtr));
 
 	switch (message) {
 		case ffsNopMessage:
@@ -839,7 +889,7 @@ static int16 get_current_dir(uint32 pb, uint32 dirID, uint32 &current_dir, bool 
 	int16 result;
 
 	// Determine volume
-	D(bug("  determining volume, dirID %d\n", dirID));
+	D(bug("  determining volume, dirID %ld\n", (long)dirID));
 	r.a[0] = pb;
 	r.a[1] = fs_data + fsReturn;
 	r.a[2] = fs_data + fsReturn + 2;
@@ -854,7 +904,7 @@ static int16 get_current_dir(uint32 pb, uint32 dirID, uint32 &current_dir, bool 
 	if (no_vol_name)
 		WriteMacInt32(pb + ioNamePtr, name_ptr);
 	int16 status = ReadMacInt16(fs_data + fsReturn);
-	D(bug("  UTDetermineVol() returned %d, status %d\n", r.d[0], status));
+	D(bug("  UTDetermineVol() returned %ld, status %ld\n", (long)r.d[0], (long)status));
 	result = (int16)(r.d[0] & 0xffff);
 
 	if (result == noErr) {
@@ -879,7 +929,7 @@ static int16 get_current_dir(uint32 pb, uint32 dirID, uint32 &current_dir, bool 
 					r.a[0] = fs_data + fsReturn;
 					Execute68k(fs_data + fsResolveWDCB, &r);
 					uint32 wdcb = ReadMacInt32(fs_data + fsReturn);
-					D(bug("  UTResolveWDCB() returned %d, dirID %d\n", r.d[0], ReadMacInt32(wdcb + wdDirID)));
+					D(bug("  UTResolveWDCB() returned %ld, dirID %ld\n", (long)r.d[0], (long)ReadMacInt32(wdcb + wdDirID)));
 					result = (int16)(r.d[0] & 0xffff);
 					if (result == noErr)
 						current_dir = ReadMacInt32(wdcb + wdDirID);
@@ -895,7 +945,7 @@ static int16 get_current_dir(uint32 pb, uint32 dirID, uint32 &current_dir, bool 
 					D(bug("  getting default volume\n"));
 					r.a[0] = wdpb;
 					Execute68k(fs_data + fsGetDefaultVol, &r);
-					D(bug("  UTGetDefaultVol() returned %d, dirID %d\n", r.d[0], ReadMacInt32(wdpb + ioWDDirID)));
+					D(bug("  UTGetDefaultVol() returned %ld, dirID %ld\n", (long)r.d[0], (long)ReadMacInt32(wdpb + ioWDDirID)));
 					result = (int16)(r.d[0] & 0xffff);
 					if (result == noErr)
 						current_dir = ReadMacInt32(wdpb + ioWDDirID);
@@ -939,7 +989,7 @@ static int16 get_item_and_path(uint32 pb, uint32 dirID, FSItem *&item, bool no_v
 	uint32 current_dir;
 	if ((result = get_current_dir(pb, dirID, current_dir, no_vol_name)) != noErr)
 		return result;
-	D(bug("  current dir %08x\n", current_dir));
+	D(bug("  current dir %08lx\n", (unsigned long)current_dir));
 	FSItem *p = find_fsitem_by_id(current_dir);
 	if (p == NULL)
 		return dirNFErr;
@@ -957,7 +1007,7 @@ static int16 get_item_and_path(uint32 pb, uint32 dirID, FSItem *&item, bool no_v
 	r.a[0] = parseRec + ppStartOffset;
 	r.a[1] = ReadMacInt32(parseRec + ppNamePtr);
 	Execute68k(fs_data + fsParsePathname, &r);
-	D(bug("  UTParsePathname() returned %d, startOffset %d\n", r.d[0], ReadMacInt16(parseRec + ppStartOffset)));
+	D(bug("  UTParsePathname() returned %ld, startOffset %ld\n", (long)r.d[0], (long)ReadMacInt16(parseRec + ppStartOffset)));
 	result = (int16)(r.d[0] & 0xffff);
 	if (result == noErr) {
 
@@ -1055,7 +1105,7 @@ static uint32 find_fcb(int16 refNum)
 	r.a[0] = fs_data + fsReturn;
 	Execute68k(fs_data + fsResolveFCB, &r);
 	uint32 fcb = ReadMacInt32(fs_data + fsReturn);
-	D(bug("  UTResolveFCB() returned %d, fcb %08lx\n", r.d[0], fcb));
+	D(bug("  UTResolveFCB() returned %ld, fcb %08lx\n", (long)r.d[0], fcb));
 	if (r.d[0] & 0xffff)
 		return 0;
 	else
@@ -1070,7 +1120,7 @@ static uint32 find_fcb(int16 refNum)
 // Check if volume belongs to our FS
 static int16 fs_mount_vol(uint32 pb)
 {
-	D(bug(" fs_mount_vol(%08lx), vRefNum %d\n", pb, ReadMacInt16(pb + ioVRefNum)));
+	D(bug(" fs_mount_vol(%08lx), vRefNum %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum)));
 	if ((int16)ReadMacInt16(pb + ioVRefNum) == drive_number)
 		return noErr;
 	else
@@ -1092,7 +1142,7 @@ static int16 fs_volume_mount(uint32 pb)
 	uint16 sysVCBLength = ReadMacInt16(fs_data + fsReturn);
 #endif
 	uint32 vcb = ReadMacInt32(fs_data + fsReturn + 2);
-	D(bug("  UTAllocateVCB() returned %d, vcb %08lx, size %d\n", r.d[0], vcb, sysVCBLength));
+	D(bug("  UTAllocateVCB() returned %ld, vcb %08lx, size %ld\n", (long)r.d[0], vcb, (long)sysVCBLength));
 	if (r.d[0] & 0xffff)
 		return (int16)r.d[0];
 
@@ -1126,9 +1176,10 @@ static int16 fs_volume_mount(uint32 pb)
 	r.a[1] = vcb;
 	Execute68k(fs_data + fsAddNewVCB, &r);
 	int16 vRefNum = (int16)ReadMacInt16(fs_data + fsReturn);
-	D(bug("  UTAddNewVCB() returned %d, vRefNum %d\n", r.d[0], vRefNum));
+	D(bug("  UTAddNewVCB() returned %ld, vRefNum %ld\n", (long)r.d[0], (long)vRefNum));
 	if (r.d[0] & 0xffff)
 		return (int16)r.d[0];
+	our_vcb = vcb;
 
 	// Post diskInsertEvent
 	D(bug("  posting diskInsertEvent\n"));
@@ -1144,14 +1195,16 @@ static int16 fs_volume_mount(uint32 pb)
 // Unmount volume
 static int16 fs_unmount_vol(uint32 vcb)
 {
-	D(bug(" fs_unmount_vol(%08lx), vRefNum %d\n", vcb, ReadMacInt16(vcb + vcbVRefNum)));
+	D(bug(" fs_unmount_vol(%08lx), vRefNum %ld\n", vcb, (long)ReadMacInt16(vcb + vcbVRefNum)));
 	M68kRegisters r;
 
 	// Remove and free VCB
 	D(bug("  freeing VCB\n"));
+	if (vcb == our_vcb)
+		our_vcb = 0;
 	r.a[0] = vcb;
 	Execute68k(fs_data + fsDisposeVCB, &r);
-	D(bug("  UTDisposeVCB() returned %d\n", r.d[0]));
+	D(bug("  UTDisposeVCB() returned %ld\n", (long)r.d[0]));
 	return (int16)r.d[0];
 }
 
@@ -1161,6 +1214,7 @@ static int16 fs_get_vol_info(uint32 pb, bool hfs, uint32 vcb)
 //	D(bug(" fs_get_vol_info(%08lx)\n", pb));
 	if (vcb)
 		WriteMacInt16(pb + ioVRefNum, ReadMacInt16(vcb + vcbVRefNum));
+	root_mtime_refresh();
 
 	// Fill in struct
 	if (ReadMacInt32(pb + ioNamePtr))
@@ -1245,7 +1299,7 @@ static int16 fs_get_vol(uint32 pb, bool hfs)
 	D(bug("  getting default volume\n"));
 	r.a[0] = wdpb;
 	Execute68k(fs_data + fsGetDefaultVol, &r);
-	D(bug("  UTGetDefaultVol() returned %d\n", r.d[0]));
+	D(bug("  UTGetDefaultVol() returned %ld\n", (long)r.d[0]));
 	int16 err = (int16)r.d[0];
 	if (!hfs && err == noErr)
 		WriteMacInt16(pb + ioVRefNum, ReadMacInt16(wdpb + ioVRefNum));
@@ -1255,7 +1309,7 @@ static int16 fs_get_vol(uint32 pb, bool hfs)
 // Set default volume (WDParam)
 static int16 fs_set_vol(uint32 pb, bool hfs, uint32 vcb)
 {
-	D(bug(" fs_set_vol(%08lx), vRefNum %d, name %.31s, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt32(pb + ioWDDirID)));
+	D(bug(" fs_set_vol(%08lx), vRefNum %ld, name %.31s, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)ReadMacInt32(pb + ioWDDirID)));
 	M68kRegisters r;
 
 	// Determine parameters
@@ -1286,7 +1340,7 @@ static int16 fs_set_vol(uint32 pb, bool hfs, uint32 vcb)
 		D(bug("  checking for WDRefNum\n"));
 		r.d[0] = ReadMacInt16(pb + ioVRefNum);
 		Execute68k(fs_data + fsCheckWDRefNum, &r);
-		D(bug("  UTCheckWDRefNum() returned %d\n", r.d[0]));
+		D(bug("  UTCheckWDRefNum() returned %ld\n", (long)r.d[0]));
 		if (r.d[0] & 0xffff) {
 			// Volume refNum
 			dirID = ROOT_ID;
@@ -1304,14 +1358,14 @@ static int16 fs_set_vol(uint32 pb, bool hfs, uint32 vcb)
 	r.d[1] = dirID;
 	r.d[2] = refNum;
 	Execute68k(fs_data + fsSetDefaultVol, &r);
-	D(bug("  UTSetDefaultVol() returned %d\n", r.d[0]));
+	D(bug("  UTSetDefaultVol() returned %ld\n", (long)r.d[0]));
 	return (int16)r.d[0];
 }
 
 // Query file attributes (HFileParam)
 static int16 fs_get_file_info(uint32 pb, uint32 dirID)
 {
-	D(bug(" fs_get_file_info(%08lx), vRefNum %d, name %.31s, idx %d, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt16(pb + ioFDirIndex), dirID));
+	D(bug(" fs_get_file_info(%08lx), vRefNum %ld, name %.31s, idx %ld, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)ReadMacInt16(pb + ioFDirIndex), (long)dirID));
 
 	FSItem *fs_item;
 	int16 dir_index = ReadMacInt16(pb + ioFDirIndex);
@@ -1399,7 +1453,7 @@ read_next_de:
 // Set file attributes (HFileParam)
 static int16 fs_set_file_info(uint32 pb, uint32 dirID)
 {
-	D(bug(" fs_set_file_info(%08lx), vRefNum %d, name %.31s, idx %d, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt16(pb + ioFDirIndex), dirID));
+	D(bug(" fs_set_file_info(%08lx), vRefNum %ld, name %.31s, idx %ld, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)ReadMacInt16(pb + ioFDirIndex), (long)dirID));
 
 	// Find FSItem for given file/dir
 	FSItem *fs_item;
@@ -1427,7 +1481,7 @@ static int16 fs_set_file_info(uint32 pb, uint32 dirID)
 // Query file/directory attributes
 static int16 fs_get_cat_info(uint32 pb)
 {
-	D(bug(" fs_get_cat_info(%08lx), vRefNum %d, name %.31s, idx %d, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt16(pb + ioFDirIndex), ReadMacInt32(pb + ioDirID)));
+	D(bug(" fs_get_cat_info(%08lx), vRefNum %ld, name %.31s, idx %ld, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)ReadMacInt16(pb + ioFDirIndex), (long)ReadMacInt32(pb + ioDirID)));
 
 	FSItem *fs_item;
 	int16 dir_index = ReadMacInt16(pb + ioFDirIndex);
@@ -1558,7 +1612,7 @@ read_next_de:
 // Set file/directory attributes
 static int16 fs_set_cat_info(uint32 pb)
 {
-	D(bug(" fs_set_cat_info(%08lx), vRefNum %d, name %.31s, idx %d, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt16(pb + ioFDirIndex), ReadMacInt32(pb + ioDirID)));
+	D(bug(" fs_set_cat_info(%08lx), vRefNum %ld, name %.31s, idx %ld, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)ReadMacInt16(pb + ioFDirIndex), (long)ReadMacInt32(pb + ioDirID)));
 
 	// Find FSItem for given file/dir
 	FSItem *fs_item;
@@ -1638,7 +1692,7 @@ static int16 fs_make_fsspec(uint32 pb, uint32 dirID, uint32 vcb)
 // Open file
 static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 {
-	D(bug(" fs_open(%08lx), %s, vRefNum %d, name %.31s, dirID %d, perm %d\n", pb, resource_fork ? "rsrc" : "data", ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), dirID, ReadMacInt8(pb + ioPermssn)));
+	D(bug(" fs_open(%08lx), %s, vRefNum %ld, name %.31s, dirID %ld, perm %ld\n", pb, resource_fork ? "rsrc" : "data", (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)dirID, (long)ReadMacInt8(pb + ioPermssn)));
 	M68kRegisters r;
 
 	// Find FSItem for given file
@@ -1702,7 +1756,7 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 	r.a[1] = fs_data + fsReturn;
 	Execute68k(fs_data + fsAllocateFCB, &r);
 	uint32 fcb = ReadMacInt32(fs_data + fsReturn);
-	D(bug("  UTAllocateFCB() returned %d, fRefNum %d, fcb %08lx\n", r.d[0], ReadMacInt16(pb + ioRefNum), fcb));
+	D(bug("  UTAllocateFCB() returned %ld, fRefNum %ld, fcb %08lx\n", (long)r.d[0], (long)ReadMacInt16(pb + ioRefNum), fcb));
 	if (r.d[0] & 0xffff) {
 		close(fd);
 		return (int16)r.d[0];
@@ -1730,7 +1784,7 @@ static int16 fs_open(uint32 pb, uint32 dirID, uint32 vcb, bool resource_fork)
 // Close file
 static int16 fs_close(uint32 pb)
 {
-	D(bug(" fs_close(%08lx), refNum %d\n", pb, ReadMacInt16(pb + ioRefNum)));
+	D(bug(" fs_close(%08lx), refNum %ld\n", pb, (long)ReadMacInt16(pb + ioRefNum)));
 	M68kRegisters r;
 
 	// Find FCB and fd for file
@@ -1756,14 +1810,14 @@ static int16 fs_close(uint32 pb)
 	D(bug("  releasing FCB\n"));
 	r.d[0] = ReadMacInt16(pb + ioRefNum);
 	Execute68k(fs_data + fsReleaseFCB, &r);
-	D(bug("  UTReleaseFCB() returned %d\n", r.d[0]));
+	D(bug("  UTReleaseFCB() returned %ld\n", (long)r.d[0]));
 	return (int16)r.d[0];
 }
 
 // Query information about FCB (FCBPBRec)
 static int16 fs_get_fcb_info(uint32 pb, uint32 vcb)
 {
-	D(bug(" fs_get_fcb_info(%08lx), vRefNum %d, refNum %d, idx %d\n", pb, ReadMacInt16(pb + ioVRefNum), ReadMacInt16(pb + ioRefNum), ReadMacInt16(pb + ioFCBIndx)));
+	D(bug(" fs_get_fcb_info(%08lx), vRefNum %ld, refNum %ld, idx %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), (long)ReadMacInt16(pb + ioRefNum), (long)ReadMacInt16(pb + ioFCBIndx)));
 	M68kRegisters r;
 
 	uint32 fcb = 0;
@@ -1783,7 +1837,7 @@ static int16 fs_get_fcb_info(uint32 pb, uint32 vcb)
 			r.a[2] = fs_data + fsReturn;
 			Execute68k(fs_data + fsIndexFCB, &r);
 			fcb = ReadMacInt32(fs_data + fsReturn);
-			D(bug("  UTIndexFCB() returned %d, fcb %p\n", r.d[0], fcb));
+			D(bug("  UTIndexFCB() returned %ld, fcb %08lx\n", (long)r.d[0], (unsigned long)fcb));
 			if (r.d[0] & 0xffff)
 				return (int16)r.d[0];
 		}
@@ -1809,7 +1863,7 @@ static int16 fs_get_fcb_info(uint32 pb, uint32 vcb)
 // Obtain logical size of an open file
 static int16 fs_get_eof(uint32 pb)
 {
-	D(bug(" fs_get_eof(%08lx), refNum %d\n", pb, ReadMacInt16(pb + ioRefNum)));
+	D(bug(" fs_get_eof(%08lx), refNum %ld\n", pb, (long)ReadMacInt16(pb + ioRefNum)));
 	M68kRegisters r;
 
 	// Find FCB and fd for file
@@ -1840,14 +1894,14 @@ static int16 fs_get_eof(uint32 pb)
 	D(bug("  adjusting FCBs\n"));
 	r.d[0] = ReadMacInt16(pb + ioRefNum);
 	Execute68k(fs_data + fsAdjustEOF, &r);
-	D(bug("  UTAdjustEOF() returned %d\n", r.d[0]));
+	D(bug("  UTAdjustEOF() returned %ld\n", (long)r.d[0]));
 	return noErr;
 }
 
 // Truncate file
 static int16 fs_set_eof(uint32 pb)
 {
-	D(bug(" fs_set_eof(%08lx), refNum %d, size %d\n", pb, ReadMacInt16(pb + ioRefNum), ReadMacInt32(pb + ioMisc)));
+	D(bug(" fs_set_eof(%08lx), refNum %ld, size %ld\n", pb, (long)ReadMacInt16(pb + ioRefNum), (long)ReadMacInt32(pb + ioMisc)));
 	M68kRegisters r;
 
 	// Find FCB and fd for file
@@ -1875,14 +1929,14 @@ static int16 fs_set_eof(uint32 pb)
 	D(bug("  adjusting FCBs\n"));
 	r.d[0] = ReadMacInt16(pb + ioRefNum);
 	Execute68k(fs_data + fsAdjustEOF, &r);
-	D(bug("  UTAdjustEOF() returned %d\n", r.d[0]));
+	D(bug("  UTAdjustEOF() returned %ld\n", (long)r.d[0]));
 	return noErr;
 }
 
 // Query current file position
 static int16 fs_get_fpos(uint32 pb)
 {
-	D(bug(" fs_get_fpos(%08lx), refNum %d\n", pb, ReadMacInt16(pb + ioRefNum)));
+	D(bug(" fs_get_fpos(%08lx), refNum %ld\n", pb, (long)ReadMacInt16(pb + ioRefNum)));
 
 	WriteMacInt32(pb + ioReqCount, 0);
 	WriteMacInt32(pb + ioActCount, 0);
@@ -1913,7 +1967,7 @@ static int16 fs_get_fpos(uint32 pb)
 // Set current file position
 static int16 fs_set_fpos(uint32 pb)
 {
-	D(bug(" fs_set_fpos(%08lx), refNum %d, posMode %d, offset %d\n", pb, ReadMacInt16(pb + ioRefNum), ReadMacInt16(pb + ioPosMode), ReadMacInt32(pb + ioPosOffset)));
+	D(bug(" fs_set_fpos(%08lx), refNum %ld, posMode %ld, offset %ld\n", pb, (long)ReadMacInt16(pb + ioRefNum), (long)ReadMacInt16(pb + ioPosMode), (long)ReadMacInt32(pb + ioPosOffset)));
 
 	// Find FCB and fd for file
 	uint32 fcb = find_fcb(ReadMacInt16(pb + ioRefNum));
@@ -1956,7 +2010,7 @@ static int16 fs_set_fpos(uint32 pb)
 // Read from file
 static int16 fs_read(uint32 pb)
 {
-	D(bug(" fs_read(%08lx), refNum %d, buffer %p, count %d, posMode %d, posOffset %d\n", pb, ReadMacInt16(pb + ioRefNum), ReadMacInt32(pb + ioBuffer), ReadMacInt32(pb + ioReqCount), ReadMacInt16(pb + ioPosMode), ReadMacInt32(pb + ioPosOffset)));
+	D(bug(" fs_read(%08lx), refNum %ld, buffer %08lx, count %ld, posMode %ld, posOffset %ld\n", pb, (long)ReadMacInt16(pb + ioRefNum), (unsigned long)ReadMacInt32(pb + ioBuffer), (long)ReadMacInt32(pb + ioReqCount), (long)ReadMacInt16(pb + ioPosMode), (long)ReadMacInt32(pb + ioPosOffset)));
 
 	// Check parameters
 	if ((int32)ReadMacInt32(pb + ioReqCount) < 0)
@@ -1996,7 +2050,7 @@ static int16 fs_read(uint32 pb)
 	// Read
 	ssize_t actual = extfs_read(fd, Mac2HostAddr(ReadMacInt32(pb + ioBuffer)), ReadMacInt32(pb + ioReqCount));
 	int16 read_err = errno2oserr();
-	D(bug("  actual %d\n", actual));
+	D(bug("  actual %ld\n", (long)actual));
 	WriteMacInt32(pb + ioActCount, actual >= 0 ? actual : 0);
 	uint32 pos = (uint32) lseek(fd, 0, SEEK_CUR);
 	WriteMacInt32(fcb + fcbCrPs, pos);
@@ -2010,7 +2064,7 @@ static int16 fs_read(uint32 pb)
 // Write to file
 static int16 fs_write(uint32 pb)
 {
-	D(bug(" fs_write(%08lx), refNum %d, buffer %p, count %d, posMode %d, posOffset %d\n", pb, ReadMacInt16(pb + ioRefNum), ReadMacInt32(pb + ioBuffer), ReadMacInt32(pb + ioReqCount), ReadMacInt16(pb + ioPosMode), ReadMacInt32(pb + ioPosOffset)));
+	D(bug(" fs_write(%08lx), refNum %ld, buffer %08lx, count %ld, posMode %ld, posOffset %ld\n", pb, (long)ReadMacInt16(pb + ioRefNum), (unsigned long)ReadMacInt32(pb + ioBuffer), (long)ReadMacInt32(pb + ioReqCount), (long)ReadMacInt16(pb + ioPosMode), (long)ReadMacInt32(pb + ioPosOffset)));
 
 	// Check parameters
 	if ((int32)ReadMacInt32(pb + ioReqCount) < 0)
@@ -2050,7 +2104,7 @@ static int16 fs_write(uint32 pb)
 	// Write
 	ssize_t actual = extfs_write(fd, Mac2HostAddr(ReadMacInt32(pb + ioBuffer)), ReadMacInt32(pb + ioReqCount));
 	int16 write_err = errno2oserr();
-	D(bug("  actual %d\n", actual));
+	D(bug("  actual %ld\n", (long)actual));
 	WriteMacInt32(pb + ioActCount, actual >= 0 ? actual : 0);
 	uint32 pos = (uint32) lseek(fd, 0, SEEK_CUR);
 	WriteMacInt32(fcb + fcbCrPs, pos);
@@ -2064,7 +2118,7 @@ static int16 fs_write(uint32 pb)
 // Create file
 static int16 fs_create(uint32 pb, uint32 dirID)
 {
-	D(bug(" fs_create(%08lx), vRefNum %d, name %.31s, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), dirID));
+	D(bug(" fs_create(%08lx), vRefNum %ld, name %.31s, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)dirID));
 
 	// Find FSItem for given file
 	FSItem *fs_item;
@@ -2089,7 +2143,7 @@ static int16 fs_create(uint32 pb, uint32 dirID)
 // Create directory
 static int16 fs_dir_create(uint32 pb)
 {
-	D(bug(" fs_dir_create(%08lx), vRefNum %d, name %.31s, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt32(pb + ioDirID)));
+	D(bug(" fs_dir_create(%08lx), vRefNum %ld, name %.31s, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)ReadMacInt32(pb + ioDirID)));
 
 	// Find FSItem for given directory
 	FSItem *fs_item;
@@ -2113,7 +2167,7 @@ static int16 fs_dir_create(uint32 pb)
 // Delete file/directory
 static int16 fs_delete(uint32 pb, uint32 dirID)
 {
-	D(bug(" fs_delete(%08lx), vRefNum %d, name %.31s, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), dirID));
+	D(bug(" fs_delete(%08lx), vRefNum %ld, name %.31s, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)dirID));
 
 	// Find FSItem for given file/dir
 	FSItem *fs_item;
@@ -2131,7 +2185,7 @@ static int16 fs_delete(uint32 pb, uint32 dirID)
 // Rename file/directory
 static int16 fs_rename(uint32 pb, uint32 dirID)
 {
-	D(bug(" fs_rename(%08lx), vRefNum %d, name %.31s, dirID %d, new name %.31s\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), dirID, Mac2HostAddr(ReadMacInt32(pb + ioMisc) + 1)));
+	D(bug(" fs_rename(%08lx), vRefNum %ld, name %.31s, dirID %ld, new name %.31s\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)dirID, Mac2HostAddr(ReadMacInt32(pb + ioMisc) + 1)));
 
 	// Find path of given file/dir
 	FSItem *fs_item;
@@ -2172,7 +2226,7 @@ static int16 fs_rename(uint32 pb, uint32 dirID)
 // Move file/directory (CMovePBRec)
 static int16 fs_cat_move(uint32 pb)
 {
-	D(bug(" fs_cat_move(%08lx), vRefNum %d, name %.31s, dirID %d, new name %.31s, new dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt32(pb + ioDirID), Mac2HostAddr(ReadMacInt32(pb + ioNewName) + 1), ReadMacInt32(pb + ioNewDirID)));
+	D(bug(" fs_cat_move(%08lx), vRefNum %ld, name %.31s, dirID %ld, new name %.31s, new dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)ReadMacInt32(pb + ioDirID), Mac2HostAddr(ReadMacInt32(pb + ioNewName) + 1), (long)ReadMacInt32(pb + ioNewDirID)));
 
 	// Find path of given file/dir
 	FSItem *fs_item;
@@ -2219,35 +2273,35 @@ static int16 fs_cat_move(uint32 pb)
 // Open working directory (WDParam)
 static int16 fs_open_wd(uint32 pb)
 {
-	D(bug(" fs_open_wd(%08lx), vRefNum %d, name %.31s, dirID %d\n", pb, ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), ReadMacInt32(pb + ioWDDirID)));
+	D(bug(" fs_open_wd(%08lx), vRefNum %ld, name %.31s, dirID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), Mac2HostAddr(ReadMacInt32(pb + ioNamePtr) + 1), (long)ReadMacInt32(pb + ioWDDirID)));
 	M68kRegisters r;
 
 	// Allocate WDCB
 	D(bug("  allocating WDCB\n"));
 	r.a[0] = pb;
 	Execute68k(fs_data + fsAllocateWDCB, &r);
-	D(bug("  UTAllocateWDCB returned %d, refNum is %d\n", r.d[0], ReadMacInt16(pb + ioVRefNum)));
+	D(bug("  UTAllocateWDCB returned %ld, refNum is %ld\n", (long)r.d[0], (long)ReadMacInt16(pb + ioVRefNum)));
 	return (int16)r.d[0];
 }
 
 // Close working directory (WDParam)
 static int16 fs_close_wd(uint32 pb)
 {
-	D(bug(" fs_close_wd(%08lx), vRefNum %d\n", pb, ReadMacInt16(pb + ioVRefNum)));
+	D(bug(" fs_close_wd(%08lx), vRefNum %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum)));
 	M68kRegisters r;
 
 	// Release WDCB
 	D(bug("  releasing WDCB\n"));
 	r.d[0] = ReadMacInt16(pb + ioVRefNum);
 	Execute68k(fs_data + fsReleaseWDCB, &r);
-	D(bug("  UTReleaseWDCB returned %d\n", r.d[0]));
+	D(bug("  UTReleaseWDCB returned %ld\n", (long)r.d[0]));
 	return (int16)r.d[0];
 }
 
 // Query information about working directory (WDParam)
 static int16 fs_get_wd_info(uint32 pb, uint32 vcb)
 {
-	D(bug(" fs_get_wd_info(%08lx), vRefNum %d, idx %d, procID %d\n", pb, ReadMacInt16(pb + ioVRefNum), ReadMacInt16(pb + ioWDIndex), ReadMacInt32(pb + ioWDProcID)));
+	D(bug(" fs_get_wd_info(%08lx), vRefNum %ld, idx %ld, procID %ld\n", pb, (long)ReadMacInt16(pb + ioVRefNum), (long)ReadMacInt16(pb + ioWDIndex), (long)ReadMacInt32(pb + ioWDProcID)));
 	M68kRegisters r;
 
 	// Querying volume?
@@ -2268,7 +2322,7 @@ static int16 fs_get_wd_info(uint32 pb, uint32 vcb)
 	r.a[0] = fs_data + fsReturn;
 	Execute68k(fs_data + fsResolveWDCB, &r);
 	uint32 wdcb = ReadMacInt32(fs_data + fsReturn);
-	D(bug("  UTResolveWDCB() returned %d, dirID %d\n", r.d[0], ReadMacInt32(wdcb + wdDirID)));
+	D(bug("  UTResolveWDCB() returned %ld, dirID %ld\n", (long)r.d[0], (long)ReadMacInt32(wdcb + wdDirID)));
 	if (r.d[0] & 0xffff)
 		return (int16)r.d[0];
 
@@ -2286,6 +2340,7 @@ int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsP
 {
 	uint16 trapWord = selectCode & 0xf0ff;
 	bool hfs = (selectCode & kHFSMask) != 0;
+	root_mtime_refresh();
 	switch (trapWord) {
 		case kFSMOpen:
 			return fs_open(paramBlock, hfs ? ReadMacInt32(paramBlock + ioDirID) : 0, vcb, false);
@@ -2412,7 +2467,7 @@ int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsP
 			return noErr;
 
 		default:
-			D(bug("ExtFSHFS(%08lx, %04x, %08lx, %08lx, %d)\n", vcb, selectCode, paramBlock, globalsPtr, fsid));
+			D(bug("ExtFSHFS(%08lx, %04lx, %08lx, %08lx, %ld)\n", vcb, (unsigned long)selectCode, paramBlock, globalsPtr, (long)fsid));
 			return paramErr;
 	}
 }

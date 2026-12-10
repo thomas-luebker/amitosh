@@ -198,7 +198,7 @@ bool SonyMountVolume(void *fh)
 	while (info != end && info->fh != fh)
 		++info;
 	if (info != end) {
-		D(bug("Looking for disk in drive %d\n", info->num));
+		D(bug("Looking for disk in drive %ld\n", (long)info->num));
 		if (SysIsDiskInserted(info->fh)) {
 			info->read_only = SysIsReadOnly(info->fh);
 			WriteMacInt8(info->status + dsDiskInPlace, 1);	// Inserted removable disk
@@ -235,7 +235,7 @@ static void mount_mountable_volumes(void)
 
 		// Mount disk if flagged
 		if (info->to_be_mounted) {
-			D(bug(" mounting drive %d\n", info->num));
+			D(bug(" mounting drive %ld\n", (long)info->num));
 			M68kRegisters r;
 			r.d[0] = info->num;
 			r.a[0] = 7;	// diskEvent
@@ -252,7 +252,7 @@ static void mount_mountable_volumes(void)
 
 static int16 set_dsk_err(int16 err)
 {
-	D(bug("set_dsk_err(%d)\n", err));
+	D(bug("set_dsk_err(%ld)\n", (long)err));
 	WriteMacInt16(0x142, err);
 	return err;
 }
@@ -319,7 +319,7 @@ int16 SonyOpen(uint32 pb, uint32 dce)
 			}
 
 			// Add drive to drive queue
-			D(bug(" adding drive %d\n", info->num));
+			D(bug(" adding drive %ld\n", (long)info->num));
 			r.d[0] = (info->num << 16) | (SonyRefNum & 0xffff);
 			r.a[0] = info->status + dsQLink;
 			Execute68kTrap(0xa04e, &r);	// AddDrive()
@@ -389,7 +389,7 @@ int16 SonyPrime(uint32 pb, uint32 dce)
 int16 SonyControl(uint32 pb, uint32 dce)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("SonyControl %d\n", code));
+	D(bug("SonyControl %ld\n", (long)code));
 
 	// General codes
 	switch (code) {
@@ -494,7 +494,7 @@ int16 SonyControl(uint32 pb, uint32 dce)
 int16 SonyStatus(uint32 pb, uint32 dce)
 {
 	uint16 code = ReadMacInt16(pb + csCode);
-	D(bug("SonyStatus %d\n", code));
+	D(bug("SonyStatus %ld\n", (long)code));
 
 	// Drive valid?
 	drive_vec::iterator info = get_drive_info(ReadMacInt16(pb + ioVRefNum));
