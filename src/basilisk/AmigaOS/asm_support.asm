@@ -1112,7 +1112,14 @@ trapcrash	move.l	(sp),_CrashVector	;Amitosh: record it, the old handler
 		move.l	(sp),-(a6)		;Push old a6
 		movem.l	d0-d7/a0-a5,-(a6)	;Push remaining registers
 		move.l	a6,usp
-		add.w	#12,sp
+		move.w	10(sp),d0		;Remove vector number and frame, whatever its
+		lsr.w	#7,d0			;format (Basilisk took 12 bytes: a format 2 frame
+		lsr.w	#4,d0			;from domacexc or a bus error frame left the rest)
+		and.w	#$001e,d0
+		move.w	(StackFormatTable,pc,d0.w),d0
+		add.w	d0,d0
+		addq.w	#4,d0
+		add.w	d0,sp
 		andi	#$d8ff,sr		;Switch to user mode, enable interrupts
 		move.l	a6,-(sp)
 		jsr	_TrapCrashHandler	;does not return
@@ -1274,15 +1281,33 @@ dofline		cmp.w	#$002c,10(sp)		;format 0 frame: one of our words (emulop_code.h)?
 		bls	doillinstr
 dofline_mac	addq.l	#1,_FlineMacCount	;not ours: the Mac's handler gets it (a Sad Mac
 		move.l	6(sp),_FlineMacPC	;0000000F/0000000A if it is the ROM's)
-		move.l	a0,(sp)			;Save a0
-		move.l	usp,a0			;Get user stack pointer
-		move.l	8(sp),-(a0)		;Copy stack frame to user stack
-		move.l	4(sp),-(a0)
-		move.l	a0,usp			;Update USP
-		or.w	#$2000,(a0)		;set Supervisor bit in SR
-		move.l	(sp)+,a0		;Restore a0
-
-		addq.l	#8,sp			;Remove exception frame from supervisor stack
+; The frame is not always format 0: an unimplemented FPU instruction on a
+; 68040/060 gives format 2 or 4. Copy all of it (the Mac's FPSP wants the
+; whole frame) and remove all of it (Basilisk took 8 bytes whatever the format).
+		movem.l	d0/a0-a1,-(sp)		;0 d0, 4 a0, 8 a1, 12 vector, 16 SR, 18 PC, 22 format
+		move.w	22(sp),d0		;format word
+		lsr.w	#7,d0
+		lsr.w	#4,d0
+		and.w	#$001e,d0
+		move.w	(StackFormatTable,pc,d0.w),d0	;frame length in words
+		lea	16(sp,d0.w*2),a0	;end of the frame
+		move.l	usp,a1
+		subq.w	#1,d0
+1$		move.w	-(a0),-(a1)		;Copy stack frame to user stack
+		dbf	d0,1$
+		or.w	#$2000,(a1)		;set Supervisor bit in SR
+		move.l	a1,usp			;Update USP
+		move.w	22(sp),d0		;frame length in bytes + vector number
+		lsr.w	#7,d0
+		lsr.w	#4,d0
+		and.w	#$001e,d0
+		move.w	(StackFormatTable,pc,d0.w),d0
+		add.w	d0,d0
+		addq.w	#4,d0
+		ext.l	d0
+		move.l	d0,12(sp)		;into the vector number's slot
+		movem.l	(sp)+,d0/a0-a1
+		add.l	(sp),sp			;Remove vector number and frame from supervisor stack
 		andi	#$d8ff,sr		;Switch to user mode, enable interrupts
 
 		and.w	#$f8ff,_EmulatedSR	;enable interrupts in EmulatedSR
@@ -1354,9 +1379,11 @@ illop_test
 		move.l	4(sp),-(a0)
 		move.l	a0,usp			;Update USP
 		or.w	#$2000,(a0)		;set Supervisor bit in SR
-		move.l	(sp)+,a0		;Restore a0
+		move.l	(sp)+,a0		;Restore a0 (the vector number's slot)
 
-		add.w	#3*4,sp			;Remove exception frame from supervisor stack
+		addq.l	#8,sp			;Remove the format 0 frame from the supervisor stack
+						;(Basilisk took 12: every illegal instruction that was not
+						;an EmulOp moved the supervisor stack 4 bytes up)
 		andi	#$d8ff,sr		;Switch to user mode, enable interrupts
 
 		move.l	$10.w,-(sp)		;Jump to MacOS exception handler
@@ -1789,11 +1816,12 @@ pvrte		movem.l	a0/a1,-(sp)		;Save a0 and a1
 		and.w	#$001e,d0
 		move.w	(StackFormatTable,pc,d0.w),d0	; get total stack frame length
 		subq.w	#4,d0			; count only extra words
-		lea	16+4(sp),a1		; destination address (in supervisor stack)
-		bra	1$
-
-2$		move.w	(a0)+,(a1)+		; copy additional stack words back to supervisor stack
-1$		dbf	d0,2$
+		add.w	d0,d0
+		add.w	d0,a0			; and skip them on the Mac stack. The frame
+						; that our rte pops is the format 0 one of the
+						; privilege violation; Basilisk copied the extra
+						; words above it, over whatever lies above the
+						; supervisor stack
 
 		move.l	a0,usp			;Update USP
 		movem.l	(sp)+,a0/a1		;Restore a0 and a1

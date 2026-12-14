@@ -141,6 +141,25 @@ Already fixed for it: long wait before the Happy Mac (`boot-wait`, merged into m
        frame's format word, not obviously "a Kickstart address"); watch `CPU ... supervisor stack N bytes in use`.
        **Release test 2026-12-09 (Amigo 060): still grows**: 12, 16, 16, 16, 20, 20, 20, 24, 24, 28 over repeated
        starts in one Amiga session, after both the hotkey and Shut Down. So there is a second unbalanced path.
+       **Static review 2026-12-14 (branch `claude/gifted-wright-fenhj8`, not assembled: no vasm in that
+       session; untested).** Every exit of asm_support.asm that leaves the supervisor stack without `rte` was
+       checked against the frame it is given. Four inherited Basilisk bugs, fixed:
+       - `doillinstr`, not an EmulOp (goes to the Mac's vector $10): removed 12 bytes after popping the 4-byte
+         vector slot, so 4 more than the format 0 frame. Each real illegal instruction in Mac code left the SSP
+         4 bytes *higher*; later exceptions then write above SysStkUpper. Shows as fewer bytes "in use", so not
+         the growth above.
+       - `pvrte` (emulated Mac `rte`): for a Mac frame larger than format 0 it copied the extra words to the
+         supervisor stack *above* the 8-byte privilege-violation frame, i.e. over memory above the stack; our
+         `rte` never uses them. Now they are only skipped on the Mac stack (USP ends where it did before).
+       - `dofline_mac`: assumed a format 0 frame, but it is also where non-format-0 F-line frames go (68040/060
+         unimplemented FPU instruction: format 2 or 4). Left 4 or 8 bytes on the supervisor stack and gave the
+         Mac a cut frame. Now copies and removes the whole frame by `StackFormatTable`. The only one of the four
+         that *grows* the stack in steps of 4: a candidate for the growth above, not proven (it needs an FPU
+         instruction that 68040/68060.library does not take first).
+       - `trapcrash`: removed 12 bytes whatever the frame; a format 2 frame from `domacexc` (vectors 5-7 outside
+         Mac code) or a bus error frame left the rest. Now by format.
+       Next: assemble, then on the Amigo guest watch `supervisor stack N bytes in use` over ten starts, and count
+       `_FlineMacCount` per run to see whether the F-line path is what grows it.
 9. [x] **Finder does not show a newly mounted Amiga drive** until the window is reopened. Cause: the Finder
        rescans open windows only when the volume's modification date changes; extfs took it once at mount
        (`root_stat`). Fixed: the root is stat'ed again (at most once a second, from every extfs call) and
