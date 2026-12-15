@@ -443,7 +443,7 @@ void assistant_text(const struct assistant *a, int page, char *out, int outlen)
 			put(out, outlen, "This assistant sets it up in a few steps.");
 			put(out, outlen, "");
 			put(out, outlen, "You need two things Amitosh does not include:");
-			put(out, outlen, "  - A Macintosh ROM file (512 KB or 1 MB)");
+			put(out, outlen, "  - The 1 MB ROM of your Quadra or Centris, as a file");
 			put(out, outlen, "  - Mac OS, as a disk image or an installer CD image");
 			put(out, outlen, "");
 			if (a->low_memory)

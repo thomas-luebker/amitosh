@@ -418,6 +418,8 @@ static void hc_read_windows(const hc_mem *m, hc_ui *ui)
 			hilite = (int)m->r8(m->ctx, c + 17);
 			k->enabled = hilite != 255 && hilite != 254;
 			k->value = (int16_t)m->r16(m->ctx, c + 18);
+		k->min = (int16_t)m->r16(m->ctx, c + 20);
+		k->max = (int16_t)m->r16(m->ctx, c + 22);
 			hc_read_pstr(m, c + 40, k->title, sizeof(k->title));
 			ctl = m->r32(m->ctx, c);
 		}

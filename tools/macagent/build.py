@@ -21,6 +21,23 @@ APP_NAME = "Amitosh Control"
 CREATOR = b"AMAG"
 VASM = os.environ.get("VASM", os.path.expanduser("~/opt/amiga/bin/vasmm68k_mot"))
 
+
+def _release_version():
+    """AMITOSH_VERSION from main_amiga.cpp: the Mac helpers carry the release version."""
+    import re
+    path = os.path.join(HERE, "..", "..", "src", "basilisk", "AmigaOS", "main_amiga.cpp")
+    with open(path, encoding="latin-1") as f:
+        return re.search(r'#define AMITOSH_VERSION "([0-9.]+)"', f.read()).group(1).encode()
+
+
+VERSION = _release_version()       # e.g. b"0.2.2"
+
+
+def vers_numeric():
+    """The first 4 bytes of a 'vers' resource: major (BCD), minor.bugfix (BCD), final, 0."""
+    major, minor, bug = (int(x) for x in (VERSION.split(b".") + [b"0", b"0"])[:3])
+    return bytes([((major // 10) << 4) | (major % 10), (minor << 4) | bug, 0x80, 0])
+
 BELOW_A5 = 0x1400          # QuickDraw globals (206 bytes) + our variables (control.s: down to -$1378, see test_control.py)
 JT_ENTRY_SIZE = 8
 # 32-bit compatible | isHighLevelEventAware: without the second AESend fails (noPortErr), which
@@ -55,9 +72,9 @@ def code0(jt_entries=1):
 
 
 def vers_resource():
-    short = b"0.1"
-    long_ = b"Amitosh Control 0.1 - benchmark and host tools for Amitosh"
-    return (bytes([1, 0x00, 0x80, 0]) + struct.pack(">H", 0)
+    short = VERSION
+    long_ = b"Amitosh Control " + VERSION + b" - benchmark and host tools for Amitosh"
+    return (vers_numeric() + struct.pack(">H", 0)
             + bytes([len(short)]) + short + bytes([len(long_)]) + long_)
 
 
@@ -68,7 +85,7 @@ def size_resource():
 ICON_ID = 128                  # BNDL / FREF / the icon family all use ID 128
 FLAGS_BUNDLE = 0x2000          # kHasBundle: the Finder reads BNDL/FREF/icons from this file
 FLAGS_INITED = 0x0100          # kHasBeenInited
-SIGNATURE_TEXT = b"Amitosh Control 0.1"
+SIGNATURE_TEXT = b"Amitosh Control " + VERSION
 
 
 def signature_resource():

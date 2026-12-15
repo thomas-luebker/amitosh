@@ -110,15 +110,24 @@ class ControlSourceTest(unittest.TestCase):
             self.assertIn("PS\t<'%s'>" % n, self.text)
         ids = [int(m.group(1)) for m in re.finditer(r"^\s*(?:bt_\w+:)?\s*BTN\s+[^,]+,[^,]+,[^,]+,[^,]+,[^,]+,(\d+),\d", self.text, re.M)]
         self.assertTrue(ids)
-        self.assertEqual(sorted(set(ids)), list(range(14)))
+        self.assertEqual(sorted(set(ids)), list(range(15)))
         for label in ("bt_info", "bt_bench", "bt_mount", "bt_agent"):
             self.assertIn("%s:" % label, self.text)
         # Run benchmark, Mount, Eject, Refresh, Mount R/W exist
         for n in ("Run benchmark", "Mount", "Mount R/W", "Eject", "Refresh"):
             self.assertIn("PS\t<'%s'>" % n, self.text)
         keys = routine(self.text, "get_event")
-        for k in ("'i'", "'b'", "'m'", "'a'", "'q'"):
+        for k in ("'i'", "'b'", "'m'", "'a'", "'q'", "'s'"):
             self.assertIn(k, keys)
+
+    def test_send_report(self):
+        # Info tab button 14 and key s call host function 21 (AGENT_FN_REPORT, include/agent.h)
+        info = self.text.split("bt_info:", 1)[1].split("bt_bench:", 1)[0]
+        self.assertIn("s_breport,14,", info)
+        rep = routine(self.text, "send_report")
+        self.assertRegex(rep, r"moveq\s+#21,d0")
+        self.assertIn("V_HOST(a5)", rep)
+        self.assertIn("PS\t<'Send report'>", self.text)
 
     def test_agent_tab_uses_the_host_log_tail_and_paths(self):
         tail = routine(self.text, "fetch_tail")

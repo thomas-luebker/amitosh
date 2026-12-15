@@ -48,7 +48,22 @@ static int mouse_x = 0, mouse_y = 0;							// Mouse position
 static int old_mouse_x = 0, old_mouse_y = 0;
 static bool mouse_button[3] = {false, false, false};			// Mouse button states
 static bool old_mouse_button[3] = {false, false, false};
+
+// Input seen, for the presenter (present_sched.h): it looks at the whole
+// screen soon after a mouse button goes down or up or a key goes down, and
+// keeps busy while a button is held
+volatile uint32 ADBClicks = 0, ADBKeys = 0;
+bool ADBButtonHeld(void)
+{
+	return mouse_button[0] || mouse_button[1];
+}
 static bool relative_mouse = false;
+
+// ADBMouseWarp: requested by the presenter process, done in ADBInterrupt (the Mac's context)
+static volatile int warp_req = 0;			// 1 = warp to warp_x/y, 2 = end
+static volatile int warp_x = 0, warp_y = 0;
+static bool warp_active = false;
+static uint8 warp_couple = 0xff;			// CrsrCouple before the warp
 
 static uint8 key_states[16];				// Key states (Mac keycodes)
 #define MATRIX(code) (key_states[code >> 3] & (1 << (~code & 7)))
@@ -261,6 +276,7 @@ void ADBMouseMoved(int x, int y)
 
 void ADBMouseDown(int button)
 {
+	ADBClicks++;
 	mouse_button[button] = true;
 	queue_buttons();
 	SetInterruptFlag(INTFLAG_ADB);
@@ -274,8 +290,27 @@ void ADBMouseDown(int button)
 
 void ADBMouseUp(int button)
 {
+	ADBClicks++;		// a release also redraws: a moved window, a closed menu
 	mouse_button[button] = false;
 	queue_buttons();
+	SetInterruptFlag(INTFLAG_ADB);
+	TriggerInterrupt();
+}
+
+
+/*
+ *  Move the Mac's mouse without its cursor (see adb.h)
+ */
+
+void ADBMouseWarp(bool on, int x, int y)
+{
+	if (relative_mouse)
+		return;
+	B2_lock_mutex(mouse_lock);
+	warp_x = x;
+	warp_y = y;
+	warp_req = on ? 1 : 2;
+	B2_unlock_mutex(mouse_lock);
 	SetInterruptFlag(INTFLAG_ADB);
 	TriggerInterrupt();
 }
@@ -300,6 +335,7 @@ void ADBSetRelMouseMode(bool relative)
 
 void ADBKeyDown(int code)
 {
+	ADBKeys++;
 	// Add keycode to buffer
 	key_buffer[key_write_ptr] = code;
 	key_write_ptr = (key_write_ptr + 1) % KEY_BUFFER_SIZE;
@@ -355,6 +391,9 @@ void ADBInterrupt(void)
 	if (relative_mouse)
 		mouse_x = mouse_y = 0;
 	bool mb[3] = {mouse_button[0], mouse_button[1], mouse_button[2]};
+	const int warp = warp_req;
+	const int wx = warp_x, wy = warp_y;
+	warp_req = 0;
 	// One button change per interrupt, the rest in the following ones
 	const int q = buttonq_get(&button_queue);
 	if (q >= 0) {
@@ -401,8 +440,30 @@ void ADBInterrupt(void)
 
 	} else {
 
+		// Wheel scrolling: the mouse goes to a scroll arrow, the cursor stays. Mouse
+		// is written too: with CrsrCouple 0 the cursor task does not update it, and
+		// the click's position (PostEvent) and GetMouse read it.
+		if (warp == 1) {
+			if (!warp_active) {
+				warp_couple = ReadMacInt8(0x8cf);
+				warp_active = true;
+			}
+			WriteMacInt8(0x8cf, 0);			// CrsrCouple: the cursor does not follow
+			WriteMacInt16(0x82a, wx);
+			WriteMacInt16(0x828, wy);
+			WriteMacInt16(0x82e, wx);
+			WriteMacInt16(0x82c, wy);
+			WriteMacInt16(0x832, wx);			// Mouse
+			WriteMacInt16(0x830, wy);
+			WriteMacInt8(0x8ce, 0);			// CrsrNew: nothing to draw
+		} else if (warp == 2 && warp_active) {
+			WriteMacInt8(0x8cf, warp_couple ? warp_couple : 0xff);
+			warp_active = false;
+			old_mouse_x = old_mouse_y = -32768;	// put the real position back below
+		}
+
 		// Update mouse position (absolute)
-		if (mx != old_mouse_x || my != old_mouse_y) {
+		if (!warp_active && (mx != old_mouse_x || my != old_mouse_y)) {
 #ifdef POWERPC_ROM
 			static const uint8 proc_template[] = {
 				0x2f, 0x08,		// move.l a0,-(sp)

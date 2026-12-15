@@ -35,6 +35,7 @@
 #include <time.h>
 #include <proto/exec.h>
 #include <dos/dosextens.h>
+#include <dos/filehandler.h>
 
 #include "sysdeps.h"
 #include "curop.h"
@@ -44,9 +45,12 @@
 #define XFS_NO_MACROS
 #include "extfs_amiga.h"
 #include "vroot.h"
+#include "extfsname.h"
 
 #define DEBUG 0
 #include "debug.h"
+
+extern "C" void hlog(const char *, ...);		// kprintf.c
 
 
 // Default Finder flags
@@ -64,6 +68,13 @@ const uint16 DEFAULT_FINDER_FLAGS = kHasBeenInited;
  *  empty floppy or CD drive has none, so nothing waits for a disk) and the entries of the
  *  Shared drawer next to Amitosh (Amitosh Control). Everything else written to the root,
  *  and the root's .finf/.rsrc helpers, goes to the Shared drawer.
+ *
+ *  A CD drive mounted from DEVS:DOSDrivers may have no handler running yet (nothing has
+ *  touched CD0: since the boot), and then no volume either, though a disc is in it. At
+ *  the start the handlers of such CD file systems are started once, as Info or opening
+ *  the drive would; the CD then shows up like any volume (read-only: the Mac sees its
+ *  items locked). Other idle handlers are left alone: one for a network share could wait
+ *  for a server. The log names the volumes, and the idle devices, when the list changes.
  */
 
 static bool vmode = false;				// pref extfs is "*"
@@ -150,6 +161,39 @@ struct rawvol {
 	struct MsgPort *task;
 };
 
+// A device whose handler is not running yet: its name and DOS type (0 = not a file system)
+struct idledev {
+	char name[32];
+	ULONG dostype;
+};
+#define MAX_IDLE 16
+
+// The DOS type of a file system device from its FileSysStartupMsg, 0 if it has none (a
+// handler like CON:, or a number as startup). Runs with the DOS list locked: exec only.
+static ULONG dev_dostype(struct DosList *dl)
+{
+	ULONG b = dl->dol_misc.dol_handler.dol_Startup;
+	if (b <= 64)
+		return 0;
+	struct FileSysStartupMsg *fssm = (struct FileSysStartupMsg *)BADDR(b);
+	if (!TypeOfMem(fssm) || !fssm->fssm_Environ || !fssm->fssm_Device)
+		return 0;
+	// A startup string (AUDIO:, ...) is no FileSysStartupMsg: its exec device name ends in ".device"
+	const UBYTE *dn = (const UBYTE *)BADDR(fssm->fssm_Device);
+	if (!TypeOfMem((APTR)dn) || dn[0] < 8 || dn[0] > 60 || memcmp(dn + 1 + dn[0] - 7, ".device", 7) != 0)
+		return 0;
+	struct DosEnvec *de = (struct DosEnvec *)BADDR(fssm->fssm_Environ);
+	if (!TypeOfMem(de) || de->de_TableSize < DE_DOSTYPE)
+		return 0;
+	return de->de_DosType;
+}
+
+// "CD01" (CDFileSystem), "CD00", "CDFS" (AsimCDFS), ...: a CD file system
+static bool is_cd_dostype(ULONG t)
+{
+	return (t >> 16) == 0x4344;
+}
+
 static int rawvol_cmp(const void *pa, const void *pb)
 {
 	const rawvol *a = (const rawvol *)pa, *b = (const rawvol *)pb;
@@ -194,8 +238,18 @@ static void read_shared_names(void)
 	UnLock(l);
 }
 
-// Take the volume list again when it is older than half a second
-static void vols_refresh(bool force = false)
+static void dostype_text(ULONG t, char *out)
+{
+	for (int i = 0; i < 4; i++) {
+		UBYTE c = (UBYTE)(t >> (24 - 8 * i));
+		out[i] = c >= 32 && c < 127 ? (char)c : (char)('0' + (c & 7));
+	}
+	out[4] = 0;
+}
+
+// Take the volume list again when it is older than half a second. start_cds: start the
+// handlers of CD drives nobody has touched yet (extfs_init only: it may wait for the drive)
+static void vols_refresh(bool force = false, bool start_cds = false)
 {
 	ULONG now = ticks_now();
 	if (!force && snap_ticks && now - snap_ticks < 25)
@@ -203,12 +257,21 @@ static void vols_refresh(bool force = false)
 	snap_ticks = now ? now : 1;
 
 	static rawvol raw[MAX_VVOLS], dev[MAX_VVOLS];
-	int nraw = 0, ndev = 0;
+	static idledev idle[MAX_IDLE];
+	int nraw = 0, ndev = 0, nidle = 0;
 	const ULONG flags = LDF_VOLUMES | LDF_DEVICES;
 	struct DosList *dl = LockDosList(flags | LDF_READ);
 	while ((dl = NextDosEntry(dl, flags)) != NULL) {
-		if (!dl->dol_Task)
-			continue;		// a remembered volume of an ejected disk, or a handler that is not running
+		if (!dl->dol_Task) {
+			// a remembered volume of an ejected disk, or a handler that is not running
+			if (dl->dol_Type == DLT_DEVICE && nidle < MAX_IDLE) {
+				bstr_copy(dl->dol_Name, idle[nidle].name, sizeof(idle[nidle].name));
+				idle[nidle].dostype = dev_dostype(dl);
+				if (idle[nidle].name[0])
+					nidle++;
+			}
+			continue;
+		}
 		if (dl->dol_Type == DLT_VOLUME && nraw < MAX_VVOLS) {
 			bstr_copy(dl->dol_Name, raw[nraw].name, sizeof(raw[nraw].name));
 			raw[nraw].task = dl->dol_Task;
@@ -221,6 +284,32 @@ static void vols_refresh(bool force = false)
 		}
 	}
 	UnLockDosList(flags | LDF_READ);
+
+	if (start_cds) {
+		int started = 0;
+		for (int i = 0; i < nidle; i++) {
+			if (!is_cd_dostype(idle[i].dostype))
+				continue;
+			char path[40], dt[5];
+			snprintf(path, sizeof(path), "%s:", idle[i].name);
+			dostype_text(idle[i].dostype, dt);
+			ULONG t0 = ticks_now();
+			BPTR l;
+			{
+				QuietDos q;		// no "insert a disc" requester for an empty drive
+				l = Lock((STRPTR)path, ACCESS_READ);
+				if (l)
+					UnLock(l);
+			}
+			hlog("EXTFS started the CD handler of %s (%s): %s, %ld ms", path, dt,
+				l ? "disc found" : "no disc", (long)(ticks_now() - t0) * 20);
+			started++;
+		}
+		if (started) {
+			vols_refresh(true, false);		// the CDs found are volumes now
+			return;
+		}
+	}
 
 	qsort(raw, nraw, sizeof(rawvol), rawvol_cmp);
 	{
@@ -259,6 +348,21 @@ static void vols_refresh(bool force = false)
 		vols_mtime = t > vols_mtime ? t : vols_mtime + 1;
 		vols_gen++;
 		snap_sig = sig;
+		// What the Mac sees, and the file system devices without a running handler (a CD
+		// or network drive missing from the list shows up here)
+		char line[400];
+		int k = snprintf(line, sizeof(line), "EXTFS volumes:");
+		for (int i = 0; i < nvols && k < (int)sizeof(line) - 40; i++)
+			k += snprintf(line + k, sizeof(line) - k, " %s", vols[i].real);
+		int shown = 0;
+		for (int i = 0; i < nidle && k < (int)sizeof(line) - 48; i++) {
+			if (!idle[i].dostype)
+				continue;
+			char dt[5];
+			dostype_text(idle[i].dostype, dt);
+			k += snprintf(line + k, sizeof(line) - k, "%s %s:(%s)", shown++ ? "" : "; idle:", idle[i].name, dt);
+		}
+		hlog("%s", line);
 	}
 }
 
@@ -486,7 +590,7 @@ void extfs_init(void)
 	vmode = vroot_pref_is_all(PrefsFindString("extfs"));
 	if (vmode) {
 		find_shared();
-		vols_refresh(true);
+		vols_refresh(true, true);
 	}
 }
 
@@ -946,16 +1050,31 @@ int ftruncate(int fd, off_t size)
 
 
 /*
- *  File name encoding conversion
- *  TODO: real MacRoman <-> ISO 8859-1 conversion; names pass through for now
+ *  File name encoding conversion: Amiga ISO-8859-1 <-> Mac Roman, characters without a twin as
+ *  %XX, so every name converts back to itself (extfsname.h, tests/extfsname_test.c). extfs.cpp
+ *  keeps a Mac '/' as ':' in its Mac-side names (cstr2pstr/strn2cstr swap them), so ':' here is
+ *  the Mac's '/', which becomes %2F on the Amiga. The result lives in a static buffer until the
+ *  next call; extfs.cpp copies it at once.
  */
 
 const char *host_encoding_to_macroman(const char *filename)
 {
-	return filename;
+	static char buf[EXTFSNAME_MACMAX + 1];
+	fsname_amiga_to_mac(filename, buf);
+	for (char *p = buf; *p; p++)
+		if (*p == '/')
+			*p = ':';
+	return buf;
 }
 
 const char *macroman_to_host_encoding(const char *filename)
 {
-	return filename;
+	static char buf[3 * EXTFSNAME_MACMAX + 1];
+	char mac[EXTFSNAME_MACMAX + 1];
+	int i;
+	for (i = 0; filename[i] && i < EXTFSNAME_MACMAX; i++)
+		mac[i] = filename[i] == ':' ? '/' : filename[i];
+	mac[i] = 0;
+	fsname_mac_to_amiga(mac, buf, sizeof(buf));
+	return buf;
 }

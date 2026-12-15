@@ -537,6 +537,20 @@ void prof_video_busy(ULONG busy)
 	Enable();
 }
 
+void prof_video_sched(ULONG all, ULONG looked, ULONG deferred, int busy, ULONG cursor)
+{
+	if (!ProfOn)
+		return;
+	Disable();
+	cur.vs_all += all;
+	cur.vs_looked += looked;
+	cur.vs_deferred += deferred;
+	if (busy)
+		cur.vs_busy++;
+	cur.vs_cursor += cursor;
+	Enable();
+}
+
 void prof_disk(int writing, ULONG bytes, ULONG start)
 {
 	if (!ProfOn)
@@ -738,6 +752,20 @@ static void report(const struct pl_stats *s, const char *window)
 		(ULONG)s->frames, (ULONG)s->painted, (ULONG)s->bands, ms(s->v_total > rest ? s->v_total - rest : 0),
 		ms(s->v_copy), ms(s->v_convert), ms(s->v_blit), us(s->v_max), line);
 
+	// The presenter's cost in one line: what a tick costs, its share of the CPU,
+	// and how much of the frame it looked at (the rest was not due or over budget)
+	if (s->frames) {
+		const ULONG per = (ULONG)((unsigned long long)us(s->v_busy) / s->frames);
+		const ULONG cpu = pl_permille(s->v_busy, wall);
+		const ULONG seen = s->vs_all ? pl_permille(s->vs_looked, s->vs_all) : 1000;
+		const ULONG busy = pl_permille(s->vs_busy, s->frames);
+		hlog("PROF presenter: %lu ticks (%lu/s), %lu.%lu ms per tick, CPU %lu.%lu%%; bands looked at %lu of %lu "
+			"(%lu.%lu%%), %lu due left for later, %lu cursor areas changed; busy budget %lu.%lu%% of ticks",
+			(ULONG)s->frames, (ULONG)((unsigned long long)s->frames * 1000 / len), per / 1000, (per % 1000) / 100,
+			cpu / 10, cpu % 10, (ULONG)s->vs_looked, (ULONG)s->vs_all, seen / 10, seen % 10,
+			(ULONG)s->vs_deferred, (ULONG)s->vs_cursor, busy / 10, busy % 10);
+	}
+
 	line[0] = 0;
 	pct(line, "of wall time", s->d_total, wall);
 	hlog("PROF disk: %lu reads, %lu writes, %lu KB, %lu ms, max %lu us,%s",
@@ -767,4 +795,185 @@ void ProfileHeartbeat(int total)
 	} else
 		report(&snap, "window");
 	cal_report();
+}
+
+
+/*
+ *  Boot timeline: the time from the start to each new current application,
+ *  the Finder above all, and what the boot cost on the way
+ */
+
+extern "C" volatile ULONG EmulOpCount[256] = {0};
+extern "C" volatile ULONG EmulOpClocks[256] = {0};
+extern "C" volatile uint32 FlushCounts[];	// main_amiga.cpp
+extern uint32 aline_traps(void);				// main_amiga.cpp (pref directaline)
+void SuperPrivDump(void);					// super_amiga.cpp (pref privlog)
+void DiskTraceDump(void);					// sys_amiga.cpp (pref disktrace)
+void DiskCacheStats(ULONG *hits, ULONG *misses, ULONG *bypass);	// sys_amiga.cpp (pref diskcache)
+
+extern "C" volatile ULONG IdleSynchCalls = 0;	// SynchIdleTime calls (emul_op.cpp)
+extern bool IdleSleepPref;					// timer_amiga.cpp
+
+#define BOOT_WIN_MS 250			// "settled": SynchIdleTime called in each of
+#define BOOT_WIN_IDLE 4			// BOOT_SETTLE windows of this length, at least
+#define BOOT_SETTLE 8			// BOOT_WIN_IDLE times per window
+
+static ULONG boot_ms[2] = {0, 0};
+static int boot_marked[2] = {0, 0};
+static char boot_app[34] = "";
+static int boot_changes = 0, boot_done = 0, boot_streak = 0;
+static ULONG boot_first_idle = 0, boot_win_start = 0, boot_win_calls = 0, boot_streak_ms = 0;
+static ULONG boot_streak_ticks = 0, boot_streak_priv = 0;
+
+static ULONG ds_ms(void)
+{
+	struct DateStamp ds;
+	DateStamp(&ds);
+	return ((ULONG)ds.ds_Days * 1440UL + (ULONG)ds.ds_Minute) * 60000UL + (ULONG)ds.ds_Tick * 20UL;
+}
+
+// Start-up phases of the host before the ROM runs, in ms since main()
+void BootStep(const char *what)
+{
+	if (!boot_marked[0] || boot_marked[1])		// only the start-up (InitAll's steps run again at quit)
+		return;
+	const ULONG t = ds_ms() - boot_ms[0];
+	hlog("BOOT step %s: %lu.%03lu s after main", what, t / 1000, t % 1000);
+}
+
+void BootMark(int which)
+{
+	if (which < 0 || which > 1)
+		return;
+	if (which == 1)
+		BootStep("ROM start");
+	boot_ms[which] = ds_ms();
+	boot_marked[which] = 1;
+	if (which == 1) {
+		IdleSleepPref = PrefsFindBool("idlesleep");
+		boot_app[0] = 0;
+		boot_changes = boot_done = boot_streak = 0;
+		boot_first_idle = boot_win_calls = 0;
+		boot_win_start = boot_ms[1];
+		IdleSynchCalls = 0;
+		memset((void *)EmulOpCount, 0, sizeof(EmulOpCount));
+		memset((void *)EmulOpClocks, 0, sizeof(EmulOpClocks));
+	}
+}
+
+static void boot_summary(ULONG since_rom)
+{
+	char line[400];
+	unsigned char done[PL_OPS];
+	unsigned int n[PL_OPS];
+	ULONG total = 0;
+	for (int i = 0; i < PL_OPS; i++) {
+		n[i] = EmulOpCount[i];
+		total += n[i];
+	}
+	memset(done, 0, sizeof(done));
+	line[0] = 0;
+	for (int k = 0; k < 10; k++) {
+		const int i = pl_next_max(n, 1, PL_OPS, done);
+		if (i < 0 || !n[i])
+			break;
+		add(line, " | %04lx %s %lu", (ULONG)(0x7100 + i), op_name(0x7100 + i), (ULONG)n[i]);
+	}
+	hlog("BOOT emulops to the Finder: %lu (%lu/s);%s", total,
+		since_rom ? (ULONG)((unsigned long long)total * 1000 / since_rom) : 0, line);
+	if (ProfOn) {		// time inside each EmulOp (needs the profiler's E clock)
+		unsigned int ms_[PL_OPS];
+		for (int i = 0; i < PL_OPS; i++)
+			ms_[i] = ms(EmulOpClocks[i]);
+		memset(done, 0, sizeof(done));
+		line[0] = 0;
+		for (int k = 0; k < 10; k++) {
+			const int i = pl_next_max(ms_, 1, PL_OPS, done);
+			if (i < 0 || !ms_[i])
+				break;
+			add(line, " | %04lx %s %lu ms", (ULONG)(0x7100 + i), op_name(0x7100 + i), (ULONG)ms_[i]);
+		}
+		hlog("BOOT time in emulops to the Finder:%s", line);
+	}
+	hlog("BOOT traps to the Finder: priv %lu (%lu/s), cpusha/cacr %lu, BlockMove flushes %lu, native flush calls %lu, "
+		"directaline %lu", (ULONG)FlushCounts[0],
+		since_rom ? (ULONG)((unsigned long long)FlushCounts[0] * 1000 / since_rom) : 0,
+		(ULONG)FlushCounts[1], (ULONG)FlushCounts[2], (ULONG)FlushCounts[3], aline_traps());
+	ULONG dh, dm, db;
+	DiskCacheStats(&dh, &dm, &db);
+	hlog("BOOT disk cache to the Finder: %lu chunk hits, %lu chunk reads, %lu reads past the cache", dh, dm, db);
+	SuperPrivDump();
+	DiskTraceDump();
+}
+
+static void boot_app_watch(ULONG now)
+{
+	if (boot_changes >= 24)
+		return;
+	const UBYTE *p = (const UBYTE *)0x910;		// CurApName, a Pascal string
+	const int len = p[0];
+	if (len < 1 || len > 31)
+		return;
+	char name[34];
+	for (int i = 0; i < len; i++) {
+		const UBYTE c = p[1 + i];
+		if (c < 0x20 || c == 0x7f)
+			return;
+		name[i] = c;
+	}
+	name[len] = 0;
+	if (!strcmp(name, boot_app))
+		return;
+	strcpy(boot_app, name);
+	boot_changes++;
+	const ULONG rom = now - boot_ms[1];
+	hlog("BOOT current application \"%s\" at %lu.%03lu s after the ROM start, Mac ticks %lu", name,
+		rom / 1000, rom % 1000, (ULONG)*(volatile ULONG *)0x16a);
+}
+
+// On an own screen the presenter ticks once a second, which made every BOOT time a
+// whole second. While this says 1 it ticks at 60 Hz (at most two minutes).
+int BootWatching(void)
+{
+	return boot_marked[1] && !boot_done && ds_ms() - boot_ms[1] < 120000;
+}
+
+// From the presenter at each of its ticks. "Booted" is the start of the first
+// two seconds in which the Mac called SynchIdleTime in every quarter second:
+// the Process Manager had nothing left to run (the Finder is up and waits).
+void BootWatch(void)
+{
+	if (!boot_marked[1])
+		return;
+	const ULONG now = ds_ms();
+	boot_app_watch(now);
+	if (boot_done)
+		return;
+	const ULONG calls = IdleSynchCalls;
+	if (calls && !boot_first_idle) {
+		boot_first_idle = now;
+		const ULONG rom = now - boot_ms[1];
+		hlog("BOOT first SynchIdleTime call %lu.%03lu s after the ROM start, Mac ticks %lu", rom / 1000, rom % 1000,
+			(ULONG)*(volatile ULONG *)0x16a);
+	}
+	if (now - boot_win_start < BOOT_WIN_MS)
+		return;
+	const ULONG n = calls - boot_win_calls;
+	boot_win_calls = calls;
+	if (n >= BOOT_WIN_IDLE) {
+		if (!boot_streak++) {
+			boot_streak_ms = boot_win_start;
+			boot_streak_ticks = *(volatile ULONG *)0x16a;
+			boot_streak_priv = FlushCounts[0];
+		}
+	} else
+		boot_streak = 0;
+	boot_win_start = now;
+	if (boot_streak < BOOT_SETTLE)
+		return;
+	boot_done = 1;
+	const ULONG rom = boot_streak_ms - boot_ms[1], all = boot_marked[0] ? boot_streak_ms - boot_ms[0] : 0;
+	hlog("BOOT settled (the Mac idles) %lu.%03lu s after the ROM start, %lu.%03lu s after main; Mac ticks %lu; "
+		"idlesleep %ld", rom / 1000, rom % 1000, all / 1000, all % 1000, boot_streak_ticks, (long)IdleSleepPref);
+	boot_summary(rom);
 }

@@ -90,7 +90,7 @@ class MacBuildTest(unittest.TestCase):
     def test_control_does_not_carry_the_agent(self):
         import build
         fork, _ = build.build_files()
-        self.assertNotIn(b"AmitoshAgent 0.1", fork)
+        self.assertNotIn(b"AmitoshAgent " + build.VERSION, fork)
 
 
 if __name__ == "__main__":

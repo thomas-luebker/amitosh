@@ -259,11 +259,21 @@ void AddPlatformPrefsDefaults(void)
  *    ASSISTANT       run the first-boot assistant (sets "assistant")
  *    GADTOOLS        use the GadTools windows even if MUI is installed (sets "gadtools")
  *    CONFIG=<name>   use the named configuration (ENVARC:Amitosh/<name>.prefs)
+ *    BOOT=<image>    start this Mac disk image first (for this run only), or hand it to the
+ *                    running Amitosh to mount. From Workbench: the project icon that was
+ *                    double-clicked (its default tool is Amitosh), see PrefsAmigaBootImage.
  *  Tool types accept ASSISTANT=NO to switch it off again. From a Shell, CONFIG=Mac8
  *  and CONFIG Mac8 both work; use quotes for a name with spaces: CONFIG="My Mac".
  *  PrefsAmigaPreScan must run before PrefsInit (the configuration is chosen while the
  *  prefs load); PrefsAmigaKeywords after it.
  */
+
+static char boot_image[300];		// BOOT=<path>, or the double-clicked project; "" = none
+
+const char *PrefsAmigaBootImage(void)
+{
+	return boot_image[0] ? boot_image : NULL;
+}
 
 static void keyword_set(const char *word, bool on)
 {
@@ -360,15 +370,34 @@ void PrefsAmigaKeywords(int argc, char **argv)
 	static const char *words[] = { "ASSISTANT", "GADTOOLS", "LOG", NULL };
 
 	struct Process *me = (struct Process *)FindTask(NULL);
+	boot_image[0] = 0;
 	if (me->pr_CLI) {
 		// Started from a Shell. The start-up code hands main() no argc/argv
 		// here, so read the command line tail ourselves: bare words only
 		const char *tail = (const char *)GetArgStr();
-		char word[64], next[64];
-		while (tail && next_word(&tail, word, sizeof(word)))
-			if (!config_word(word, &tail, next, sizeof(next)))
+		static char word[300], next[300];
+		while (tail && next_word(&tail, word, sizeof(word))) {
+			if (config_word(word, &tail, next, sizeof(next)))
+				continue;
+			if (strnicmp(word, "BOOT=", 5) == 0)
+				strcpy(boot_image, word + 5);
+			else if (stricmp(word, "BOOT") == 0 && next_word(&tail, next, sizeof(next)))
+				strcpy(boot_image, next);
+			else
 				keyword_set(word, true);
+		}
 		return;
+	}
+
+	// Started from Workbench with a project (an image whose default tool is this program)
+	struct WBStartup *wb = (struct WBStartup *)argv;
+	if (wb && wb->sm_NumArgs >= 2 && wb->sm_ArgList[1].wa_Lock) {
+		if (NameFromLock(wb->sm_ArgList[1].wa_Lock, (STRPTR)boot_image, sizeof(boot_image)) &&
+		    (!wb->sm_ArgList[1].wa_Name || !wb->sm_ArgList[1].wa_Name[0] ||
+		     AddPart((STRPTR)boot_image, wb->sm_ArgList[1].wa_Name, sizeof(boot_image))))
+			;
+		else
+			boot_image[0] = 0;
 	}
 
 	// Started from Workbench: argv is really the WBStartup message

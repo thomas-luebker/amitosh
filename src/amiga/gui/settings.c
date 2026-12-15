@@ -198,9 +198,9 @@ int rom_verdict(const char *path, char *out, int outlen)
 	BPTR f;
 
 	if (!path[0])
-		strcpy(text, "Choose a 512 KB or 1 MB Macintosh ROM file");
+		strcpy(text, "Choose your 1 MB Quadra or Centris ROM file");
 	else if (!(f = Open((STRPTR)path, MODE_OLDFILE)))
-		strcpy(text, "This file cannot be opened");
+		strcpy(text, "This file cannot be opened (missing, or in use)");
 	else {
 		struct FileInfoBlock *fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
 		long got = Read(f, head, sizeof(head));
@@ -210,9 +210,9 @@ int rom_verdict(const char *path, char *out, int outlen)
 			FreeDosObject(DOS_FIB, fib);
 		Close(f);
 		if (got == sizeof(head) && size == 2048 * 1024)
-			strcpy(text, "A 2 MB ROM is not supported; use a 512 KB or 1 MB one");
+			strcpy(text, "A 2 MB ROM is not supported; use a 1 MB Quadra or Centris ROM");
 		else if (got != sizeof(head) || (size != 512 * 1024 && size != 1024 * 1024))
-			strcpy(text, "Not a usable ROM: it must be 512 KB or 1 MB");
+			strcpy(text, "Not a usable ROM: it must be 1 MB (Quadra or Centris)");
 		else if (head[8] == 0x06 && head[9] == 0x7c) {
 			sprintf(text, "Good: 32-bit clean ROM, %ld KB", size / 1024);
 			ok = 1;

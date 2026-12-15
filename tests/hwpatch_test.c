@@ -30,6 +30,26 @@ int main(void)
 	CHECK(hwpatch_ltlk_wait(l, sizeof(l)) == 1);
 	CHECK(l[14] == 0x4e && l[15] == 0x71);
 
+	/* atlk 1/3 (Mac OS 8.1): install (selector 1) goes to the error exit */
+	{
+		unsigned char t[0x200];
+		static const unsigned char disp[] = {0x48,0xe7,0xff,0x7e, 0x0c,0x40,0x00,0x08, 0x62,0x00,0x01,0x76,
+			0xe3,0x48, 0x30,0x3b,0x00,0x06, 0x4e,0xfb,0x00,0x02,
+			0x01,0x6a, 0x00,0x12, 0x01,0x6a, 0x01,0x6a};		/* at $5a, table at $70 */
+		static const unsigned char err[] = {0x4c,0xdf,0x7e,0xff, 0x30,0x3c,0xff,0xff, 0x4e,0x75};	/* at $1da */
+		memset(t, 0x4e, sizeof(t));
+		memcpy(t + 0x5a, disp, sizeof(disp));
+		memcpy(t + 0x1da, err, sizeof(err));
+		CHECK(hwpatch_atlk_off(t, sizeof(t)) == 1 && t[0x72] == 0x01 && t[0x73] == 0x6a);
+		CHECK(t[0x70] == 0x01 && t[0x74] == 0x01);
+		CHECK(hwpatch_atlk_off(t, sizeof(t)) == -1);			/* already */
+		memcpy(t + 0x5a, disp, sizeof(disp));
+		t[0x1df] = 0x00;						/* not move.w #-1,d0 there */
+		CHECK(hwpatch_atlk_off(t, sizeof(t)) == 0 && t[0x73] == 0x12);
+		memcpy(t + 0x1da, err, sizeof(err));
+		CHECK(hwpatch_atlk_off(t, 0x1e0) == 0);				/* error exit cut off */
+	}
+
 	/* Appearance: the 16 bytes from movea.l a0,a3 become the NIL-safe check */
 	unsigned char a[0x100];
 	appr_code(a, sizeof(a));

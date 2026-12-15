@@ -31,7 +31,7 @@ RAWFMT = {
     'VLOG': 0, 'IDLELOG': 0, 'NLOG': 0, 'ALOG': 0, 'NAT_ERR': 1,
     'Printf': 0, 'FPrintf': 1, 'MUI_Request': 5,
 }
-PER_FILE = {'profile_amiga.cpp': {'add': 1}}
+PER_FILE = {'profile_amiga.cpp': {'add': 1}, 'report.c': {'rap': 0}, 'video_amiga.cpp': {'fz_add': 1}}
 # DoMethod(obj, MUIM_SetAsString, attr, format, ...)
 SPEC = re.compile(r'%([-0]*)(\d*|\*)(?:\.(\d+|\*))?(l?)([A-Za-z%])')
 GOOD_TYPES = set('dux' 'c' 's' 'b')

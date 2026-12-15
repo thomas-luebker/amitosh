@@ -31,7 +31,7 @@ PHASES = {
     "memset": ("bytes", None),
     "read": ("bytes", None),
     "rect": ("ops", 2),          # one rep = PaintRect + FillRect (200x200)
-    "copybits": ("ops", 1),      # 256x256
+    "copybits": ("ops", 1),      # 256x128 (256x256 before 0.2.4, clipped away)
     "scroll": ("ops", 1),        # 400x300
     "text": ("ops", 1),          # one DrawString
     "fwrite": ("bytes", None),   # one rep = 4 MB in 64 KB blocks

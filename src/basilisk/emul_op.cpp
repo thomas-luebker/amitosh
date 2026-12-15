@@ -49,6 +49,7 @@
 #ifdef AMIGA
 #include "agent.h"
 #include "appdrop_amiga.h"
+#include "qdaccel_amiga.h"
 #endif
 
 #ifdef ENABLE_MON
@@ -134,9 +135,27 @@ static void fix_vector_16(void)
  *  Execute EMUL_OP opcode (called by 68k emulator or Illegal Instruction trap handler)
  */
 
+#ifdef AMIGA
+extern "C" volatile unsigned long EmulOpCount[256];	// profile_amiga.cpp: the boot summary
+extern "C" volatile unsigned long IdleSynchCalls;	// profile_amiga.cpp: SynchIdleTime calls
+extern bool IdleSleepPref;							// timer_amiga.cpp: pref idlesleep
+extern "C" volatile unsigned long EmulOpClocks[256];	// profile_amiga.cpp: E clocks spent in each EmulOp
+unsigned long prof_now(void);							// profile_amiga.cpp: 0 with the profiler off
+struct EmulOpTimer {
+	unsigned op;
+	unsigned long t0;
+	EmulOpTimer(unsigned o) : op(o), t0(prof_now()) {}
+	~EmulOpTimer() { if (t0) EmulOpClocks[op] += prof_now() - t0; }
+};
+#endif
+
 void EmulOp(uint16 opcode, M68kRegisters *r)
 {
 	D(bug("EmulOp %04lx\n", (unsigned long)opcode));
+#ifdef AMIGA
+	EmulOpCount[opcode & 0xff]++;
+	EmulOpTimer timer(opcode & 0xff);
+#endif
 	switch (opcode) {
 		case M68K_EMUL_BREAK: {				// Breakpoint
 			printf("*** Breakpoint\n");
@@ -158,6 +177,12 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 		}
 
 		case M68K_EMUL_OP_SHUTDOWN:			// Quit emulator
+#ifdef AMIGA
+			{
+				extern const char *volatile QuitReason;
+				QuitReason = "the Mac shut down (PowerOff)";
+			}
+#endif
 			QuitEmulator();
 			break;
 
@@ -572,8 +597,23 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 #ifdef AMIGA
 			{
 				extern volatile int amiga_quit_request;
-				if (amiga_quit_request)
-					QuitEmulator();		// Ctrl-C: leave cleanly, in the emulation task
+				extern const char *volatile QuitReason;
+				if (amiga_quit_request) {
+					if (!QuitReason)
+						QuitReason = "Amiga quit request (hotkey, close gadget, Ctrl-C or remote)";
+					QuitEmulator();
+				}		// Ctrl-C: leave cleanly, in the emulation task
+			}
+#endif
+
+#ifdef AMIGA
+			{
+				// pref freezetest (video_amiga.cpp): the Mac stops here as in a loop with
+				// interrupts off, until the presenter lets it go (or a quit is asked for)
+				extern volatile int freeze_test_spin;
+				extern volatile int amiga_quit_request;
+				while (freeze_test_spin && !amiga_quit_request)
+					;
 			}
 #endif
 
@@ -613,6 +653,12 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 					// Mac has started, execute all 60Hz interrupt functions
 					TimerInterrupt();
 					VideoInterrupt();
+#ifdef AMIGA
+					{
+						extern void AudioWatchdog(void);	// audio_amiga.cpp
+						AudioWatchdog();
+					}
+#endif
 
 					// Call DoVBLTask(0)
 					if (ROMVersion == ROM_VERSION_32) {
@@ -764,8 +810,12 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 #ifdef AMIGA
 			if (hostctl_ui_wanted)
 				hostctl_sample();
-#endif
+			IdleSynchCalls++;
+			if (IdleSleepPref)
+				idle_wait();
+#else
 			idle_wait();
+#endif
 			r->a[0] = ReadMacInt32(0x2b6);
 			break;
 
@@ -785,6 +835,14 @@ void EmulOp(uint16 opcode, M68kRegisters *r)
 #endif
 			break;
 		}
+
+		case M68K_EMUL_OP_QDACCEL:		// QuickDraw BitBlt on the card (asm_support.asm _QDBltDirect)
+#ifdef AMIGA
+			QDAccelOp(r);
+#else
+			r->d[0] = 0;
+#endif
+			break;
 
 		case M68K_EMUL_OP_AGENT:		// Amitosh Agent host channel
 #ifdef AMIGA

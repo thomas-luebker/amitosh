@@ -38,6 +38,9 @@ using std::vector;
 #endif
 
 #include "cpu_emulation.h"
+#ifdef AMIGA
+#include "qdaccel_amiga.h"
+#endif
 #include "main.h"
 #include "macos_util.h"
 #include "rom_patches.h"
@@ -400,6 +403,9 @@ int16 SonyControl(uint32 pb, uint32 dce)
 			return set_dsk_err(noErr);
 
 		case 65:	// Periodic action (accRun, "insert" disks on startup)
+#ifdef AMIGA
+			QDAccelInstall();	// the System is up: QuickDraw's vectors are final
+#endif
 			mount_mountable_volumes();
 			PatchAfterStartup();		// Install patches after system startup
 			WriteMacInt16(dce + dCtlFlags, ReadMacInt16(dce + dCtlFlags) & ~0x2000);	// Disable periodic action

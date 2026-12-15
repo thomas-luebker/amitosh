@@ -36,6 +36,7 @@
 #include "main.h"
 #include "macos_util.h"
 #include "prefs.h"
+#include "diskcache.h"
 #include "user_strings.h"
 #include "curop.h"
 #include "profile_amiga.h"
@@ -82,6 +83,14 @@ struct file_handle {
 	bool is_2060scsi;		// Enable workaround for 2060scsi.device CD-ROM TD_READ bug
 };
 
+extern "C" void hlog(const char *, ...);
+// Read cache for image files (pref diskcache): see "Read cache" below
+extern struct Task *MainTask;			// main_amiga.cpp: the task that runs the Mac
+static struct dc_cache dcache;
+static UBYTE *dc_mem = NULL;
+static ULONG dc_mem_size = 0;
+static bool dc_decided = false;
+
 
 // Message port for device communication
 static struct MsgPort *the_port = NULL;
@@ -115,6 +124,13 @@ void SysExit(void)
 {
 	// The drivers have closed their handles: end the disk process
 	diskthread_stop();
+
+	// The read cache
+	dc_forget(&dcache, NULL);
+	dcache.n = 0;
+	if (dc_mem)
+		FreeVec(dc_mem);
+	dc_mem = NULL;
 
 	// Delete port and temporary buffer
 	if (the_port) {
@@ -677,6 +693,7 @@ void Sys_close(void *arg)
 	D(bug("Sys_close(%08lx)\n", arg));
 
 	diskthread_drain();		// a quit may have interrupted a transfer
+	dc_forget(&dcache, fh);
 
 	// File or device?
 	if (fh->is_file) {
@@ -1116,11 +1133,111 @@ static size_t sys_write(void *arg, void *buffer, loff_t offset, size_t length)
 	return diskthread_run(thread_write, arg, buffer, offset, length);
 }
 
+/*
+ *  Read cache for disk image files (pref diskcache, KB; diskcache.h)
+ */
+
+
+static void dc_setup(void)
+{
+	if (dc_decided)
+		return;
+	dc_decided = true;
+	int32 kb = PrefsFindInt32("diskcache");
+	if (kb < 0)
+		kb = 0;
+	if (kb > 16384)
+		kb = 16384;
+	const int n = (int)((ULONG)kb * 1024 / DC_CHUNK);
+	if (!n)
+		return;
+	dc_mem_size = n * (sizeof(dc_slot) + DC_CHUNK);
+	dc_mem = (UBYTE *)AllocVec(dc_mem_size, MEMF_PUBLIC | MEMF_CLEAR);
+	if (!dc_mem) {
+		hlog("INIT disk cache: %ld KB not available, reads go straight to the files", (long)kb);
+		return;
+	}
+	dcache.slot = (dc_slot *)dc_mem;
+	for (int i = 0; i < n; i++)
+		dcache.slot[i].data = dc_mem + n * sizeof(dc_slot) + (ULONG)i * DC_CHUNK;
+	dcache.n = n;
+	hlog("INIT disk cache: %ld KB, %ld chunks of %ld bytes", (long)kb, (long)n, (long)DC_CHUNK);
+}
+
+static unsigned long dc_fill(void *owner, void *buf, dc_off off, unsigned long len)
+{
+	return sys_read(owner, buf, (loff_t)off, len);
+}
+
+// Statistics for the boot summary (profile_amiga.cpp)
+void DiskCacheStats(ULONG *hits, ULONG *misses, ULONG *bypass)
+{
+	*hits = dcache.hits;
+	*misses = dcache.misses;
+	*bypass = dcache.bypass;
+}
+
+/*
+ *  Disk trace (debugging pref disktrace): every transfer of the boot, written
+ *  to RAM:Amitosh-DiskTrace.txt when the boot has settled (DiskTraceDump)
+ */
+
+#define DT_MAX 16384
+struct dt_entry { void *fh; uint32 offset, length, eclocks; uint8 write; };
+static dt_entry *dt_buf = NULL;
+static uint32 dt_n = 0;
+static int dt_state = 0;		// 0 = not decided, 1 = on, -1 = off
+
+static void dt_record(void *arg, int write, loff_t offset, size_t length, ULONG start)
+{
+	if (dt_state == 0) {
+		dt_state = -1;
+		if (PrefsFindBool("disktrace")) {
+			dt_buf = (dt_entry *)AllocVec(DT_MAX * sizeof(dt_entry), MEMF_PUBLIC);
+			if (dt_buf)
+				dt_state = 1;
+		}
+	}
+	if (dt_state < 0 || dt_n >= DT_MAX)
+		return;
+	dt_entry *e = &dt_buf[dt_n++];
+	e->fh = arg;
+	e->offset = (uint32)offset;
+	e->length = (uint32)length;
+	e->eclocks = start ? prof_now() - start : 0;
+	e->write = write;
+}
+
+void DiskTraceDump(void)
+{
+	if (dt_state <= 0)
+		return;
+	BPTR f = Open((STRPTR)"RAM:Amitosh-DiskTrace.txt", MODE_NEWFILE);
+	if (!f)
+		return;
+	char line[80];
+	for (uint32 i = 0; i < dt_n; i++) {
+		const dt_entry *e = &dt_buf[i];
+		sprintf(line, "%lx %s %lu %lu %lu\n", (unsigned long)e->fh, e->write ? "W" : "R", (unsigned long)e->offset,
+			(unsigned long)e->length, (unsigned long)e->eclocks);
+		Write(f, line, strlen(line));
+	}
+	Close(f);
+	hlog("BOOT disk trace: %lu transfers written to RAM:Amitosh-DiskTrace.txt", (unsigned long)dt_n);
+}
+
 size_t Sys_read(void *arg, void *buffer, loff_t offset, size_t length)
 {
 	const ULONG start = prof_now();
-	const size_t actual = sys_read(arg, buffer, offset, length);
+	file_handle *fh = (file_handle *)arg;
+	size_t actual;
+	if (fh && fh->is_file && FindTask(NULL) == MainTask) {	// other tasks only read: they bypass it
+		dc_setup();
+		actual = dc_read(&dcache, arg, dc_fill, buffer, offset, length, fh->size);
+	} else
+		actual = sys_read(arg, buffer, offset, length);
 	prof_disk(0, actual, start);
+	dt_record(arg, 0, offset, length, start);
 	return actual;
 }
 
@@ -1128,7 +1245,9 @@ size_t Sys_write(void *arg, void *buffer, loff_t offset, size_t length)
 {
 	const ULONG start = prof_now();
 	const size_t actual = sys_write(arg, buffer, offset, length);
+	dc_written(&dcache, arg, offset, length);	// also after a failed write: the file may have changed
 	prof_disk(1, actual, start);
+	dt_record(arg, 1, offset, length, start);
 	return actual;
 }
 
@@ -1158,6 +1277,7 @@ void SysEject(void *arg)
 		return;
 
 	diskthread_drain();
+	dc_forget(&dcache, fh);
 
 	if (!fh->is_file) {
 

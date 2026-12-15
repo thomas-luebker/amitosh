@@ -93,6 +93,7 @@ enum {
 	M68K_EMUL_OP_SUSPEND,
 	M68K_EMUL_OP_AGENT,				// 0x7139: Amitosh Agent host channel (agent.h)
 	M68K_EMUL_OP_DEBUGSTR,			// 0x713A: DebugStr() ($ABFF) without a debugger
+	M68K_EMUL_OP_QDACCEL,			// 0x713B: QuickDraw BitBlt on the graphics card (qdaccel_amiga.cpp)
 	M68K_EMUL_OP_MAX				// highest number
 };
 

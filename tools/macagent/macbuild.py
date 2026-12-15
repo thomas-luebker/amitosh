@@ -154,9 +154,9 @@ def control_blob():
 def agent_files():
     import build
     code1 = link("agent_main", ["agent.c", "common.c", "macos.c"], app=True)
-    short = b"0.1"
-    long_ = b"AmitoshAgent 0.1 - optional remote control helper for Amitosh"
-    vers = (bytes([1, 0x00, 0x80, 0]) + struct.pack(">H", 0)
+    short = build.VERSION
+    long_ = b"AmitoshAgent " + build.VERSION + b" - optional remote control helper for Amitosh"
+    vers = (build.vers_numeric() + struct.pack(">H", 0)
             + bytes([len(short)]) + short + bytes([len(long_)]) + long_)
     fork = build.make_resource_fork([
         (b"CODE", 0, 0x00, build.code0()),

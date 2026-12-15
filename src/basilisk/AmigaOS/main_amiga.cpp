@@ -55,6 +55,7 @@
 #include "ether.h"
 #include "clip.h"
 #include "appdrop_amiga.h"
+#include "mountcmd.h"		// MNT_CD
 #include "emul_op.h"
 #include "agent.h"
 #include "rom_patches.h"
@@ -66,6 +67,10 @@
 #include "super.h"
 #include "super_amiga.h"
 #include "tickclock.h"
+#include "keylayout.h"
+#include <devices/keymap.h>
+#include <libraries/keymap.h>
+#include <proto/keymap.h>
 
 #define DEBUG 0
 #include "debug.h"
@@ -78,8 +83,9 @@ int __nocommandline = 1;			// Disable command line parsing
 
 // Constants
 static const char ROM_FILE_NAME[] = "ROM";
-#define AMITOSH_VERSION "0.2.1"	// the release version: also dist-src/README.txt, TESTGUIDE.txt, README.md
-static const char __ver[] = "$VER: " VERSION_STRING " " __DATE__;
+#define AMITOSH_VERSION "0.2.4"	// the release version: also dist-src/README.txt, TESTGUIDE.txt, README.md
+static const char __ver[] = "$VER: Amitosh " AMITOSH_VERSION " (16.12.2026)";	// for the Version command
+extern "C" { extern const char amitosh_version[]; const char amitosh_version[] = AMITOSH_VERSION; }	// report.c
 static const int SCRATCH_MEM_SIZE = 65536;
 
 
@@ -133,8 +139,14 @@ struct instance_port_t {		// a MsgPort that also tells where this Amitosh keeps 
 	struct MsgPort mp;
 	struct Window **win_var;
 	ULONG magic;
+	// 0.2.3: where a second start hands a double-clicked image to (appdrop_amiga.h). Read only
+	// when magic2 matches; an older Amitosh's port ends before these fields.
+	ULONG magic2;
+	struct MsgPort *volatile *drop_port_var;
+	ULONG drop_job_size;
 };
 #define INSTANCE_MAGIC 0x414D4954	/* "AMIT" */
+#define INSTANCE_MAGIC2 0x44524F50	/* "DROP" */
 static struct instance_port_t *instance_port = NULL;	// public port that marks a running Amitosh
 #define INSTANCE_PORT "Amitosh Running"
 #if defined(AMITOSH_QUITLOG) && !defined(AMITOSH_VIDLOG)
@@ -147,6 +159,12 @@ extern "C" void dump_chip_freelist(const char *tag);
 extern "C" void audio_stats(ULONG *, ULONG *, ULONG *, ULONG *);
 #endif
 volatile int amiga_quit_request = 0;			// set by the tick process, acted on in the 60Hz IRQ (Mac context)
+volatile int hang_test_go = 0;				// pref hangtest (video_amiga.cpp): 1 / -1 = hang the Mac at its next interrupt
+volatile int quit_force = 0;				// set by QuitWatch: the Ctrl-C exception quits even inside a DOS wait (asm_support)
+volatile int quit_stage = 0;				// how far QuitEmulator got, for QuitWatch (QS_*)
+enum { QS_NONE, QS_ENTERED, QS_TICK, QS_XPRAM, QS_PAST };
+static struct timerequest *volatile tick_timer_io = NULL;	// the 60 Hz process's request in flight (QuitWatch may abort it)
+const char *volatile QuitReason = NULL;			// for the log: what started the quit (set before QuitEmulator)
 uint8 *ScratchMem = NULL;						// Scratch memory for Mac ROM writes
 APTR OldTrapHandler = NULL;						// Old trap handler
 APTR OldExceptionHandler = NULL;				// Old exception handler
@@ -185,11 +203,21 @@ extern "C" {
 	volatile ULONG emul_op_last = 0, emul_op_count = 0, in_emulop = 0;
 	ULONG ExcStack[48];
 	volatile ULONG exc_count = 0;
+	// Task exceptions (ExceptionHandlerAsm) entered and not yet returned. Each one has
+	// exec's Exception() return address (4 bytes) on the supervisor stack; quitting from
+	// inside one (quit hotkey acted on in the Mac's interrupt, Ctrl-C) never returns, so
+	// QuitEmulator takes them off (SspDrop). Before, the stack grew by 4 bytes on such runs.
+	volatile ULONG ExcDepth = 0;
 }
+extern "C" ULONG ReadSSPBase(void);
+extern "C" ULONG SspDrop(ULONG base, ULONG bytes);
+static ULONG ssp_base_start = 0;		// supervisor stack base before the Mac started
 extern "C" void hlog_flush_deferred(void);
+extern "C" void hlog_sync(int on);
 #include "profile_amiga.h"
 #include "crash_logic.h"
 #include "abs4_guard.h"
+#include "curop.h"
 extern "C" int hlog_deferred_copy(char *dst, int max);
 extern "C" void mlog(const char *, ...);
 
@@ -224,6 +252,7 @@ extern "C" void PrivViolHandler(trap_regs *regs);
 extern "C" void TrapCrashHandler(trap_regs *regs);
 extern "C" { uint32 CrashVector = 0; }	// set by asm_support for unexpected traps
 extern "C" { volatile uint32 FlineMacCount = 0, FlineMacPC = 0; }	// F-line exceptions handed to the Mac (asm_support)
+extern "C" { volatile uint32 MacExcCount = 0, MacExcVector = 0, MacExcPC = 0, MacExcAddr = 0; }	// zero divide, CHK, TRAPV handed to the Mac
 static void crash_report(const char *what, trap_regs *r);
 #ifdef AMITOSH_TRACE
 static void trace_init(void);
@@ -255,6 +284,7 @@ static void unlink_low_chip_chunks(void);
 void ChipListCheck(const char *when);	// also used by video_amiga.cpp
 extern "C" void AsmTriggerNMI(void);
 uint16 EmulatedSR;					// Emulated SR (supervisor bit and interrupt mask)
+uint16 EmulOpCallerSR = 0x2700;		// EmulatedSR of the Mac code that executed the current EmulOp (audio_amiga.cpp)
 
 
 // CAS2 emulation for the 68060 (asm_support.asm): a blob that stays allocated, vector 61 points at it
@@ -300,8 +330,10 @@ static void install_cas2_hook(void)
 
 static void remove_cas2_hook(void)
 {
-	if (cas2_blob)
+	if (cas2_blob) {
 		*(volatile uint32 *)(cas2_blob + 8) = 0;		// the handler stays but passes everything on
+		CacheClearU();						// a JIT (Emu68) must not keep the old task in its translation
+	}
 }
 
 // Direct A-line vector (pref directaline, asm_support.asm)
@@ -315,7 +347,11 @@ static uint8 *aline_blob = NULL;
 
 // AbsExecBase guard (abs4_guard.h): a stub in front of every CPU vector puts
 // ExecBase back at address 4 when the Mac has overwritten it
-extern "C" { volatile uint32 Abs4Count = 0, Abs4Last = 0; }	// heartbeat log
+// The two counters live in the stub block itself (its first 8 bytes, the unused slot of
+// vector 0), not in this program's data: a stub that has to stay in memory after the quit
+// (vector taken over by someone else) must not write into the unloaded program.
+// [0] = times the Mac overwrote address 4, [1] = the last value it wrote.
+extern "C" { volatile uint32 *volatile Abs4Data = NULL; }	// heartbeat log
 static uint8 *abs4_block = NULL;
 static uint32 abs4_old[ABS4_VEC_LAST + 1];
 
@@ -331,7 +367,7 @@ static void install_abs4_guard(void)
 	for (int v = ABS4_VEC_FIRST; v <= ABS4_VEC_LAST; v++) {
 		abs4_old[v] = VecGet(v * 4);
 		if (abs4_wrap(abs4_old[v]))
-			abs4_stub(b + v * ABS4_STUB_SIZE, (uint32)SysBase, (uint32)&Abs4Last, (uint32)&Abs4Count, abs4_old[v]);
+			abs4_stub(b + v * ABS4_STUB_SIZE, (uint32)SysBase, (uint32)(b + 4), (uint32)b, abs4_old[v]);
 	}
 	CacheClearU();
 	for (int v = ABS4_VEC_FIRST; v <= ABS4_VEC_LAST; v++)
@@ -341,6 +377,7 @@ static void install_abs4_guard(void)
 		}
 	Enable();
 	abs4_block = b;
+	Abs4Data = (volatile uint32 *)b;
 	hlog("INIT abs4 guard: ExecBase %lx kept at address 4 by %ld vector stubs at %lx", (ULONG)SysBase, (long)n, (ULONG)b);
 }
 
@@ -351,6 +388,8 @@ static void remove_abs4_guard(void)
 	uint8 *b = abs4_block;
 	abs4_block = NULL;
 	int kept = 0;
+	// Interrupts off while the vectors change; the stub code itself stays until every
+	// vector is back and the caches (Emu68's translations too) no longer hold the old ones
 	Disable();
 	*(volatile uint32 *)4 = (uint32)SysBase;
 	for (int v = ABS4_VEC_FIRST; v <= ABS4_VEC_LAST; v++) {
@@ -362,9 +401,12 @@ static void remove_abs4_guard(void)
 			kept++;				// someone chained on top of us: the stub has to stay
 	}
 	CacheClearU();
+	const uint32 count = ((volatile uint32 *)b)[0], last = ((volatile uint32 *)b)[1];
+	if (!kept)
+		Abs4Data = NULL;
 	Enable();
-	hlog("QUIT abs4 guard: the Mac overwrote address 4 %lu times (last value %lx)%s", (unsigned long)Abs4Count,
-		(unsigned long)Abs4Last, kept ? ", vectors taken over, stubs left in memory" : "");
+	hlog("QUIT abs4 guard: the Mac overwrote address 4 %lu times (last value %lx)%s", (unsigned long)count,
+		(unsigned long)last, kept ? ", vectors taken over, stubs left in memory" : ", vectors restored");
 	if (!kept)
 		FreeMem(b, (ABS4_VEC_LAST + 1) * ABS4_STUB_SIZE);
 }
@@ -407,6 +449,54 @@ static void remove_aline_hook(void)
 		ours ? "vector restored" : "vector was taken over, handler left in memory");
 	if (ours)
 		FreeMem(blob, AlineBlobEnd - AlineBlobStart);
+}
+
+// Direct privilege violation vector (pref directtraps, asm_support.asm)
+extern "C" char PrivBlobStart[], PrivBlobEnd[];
+extern "C" void PrivViolEntry(void);
+static uint8 *priv_blob = NULL;
+#define PRIV_CODE 28
+
+static void install_priv_hook(void)
+{
+	uint32 len = PrivBlobEnd - PrivBlobStart;
+	uint8 *blob = (uint8 *)AllocMem(len, MEMF_PUBLIC);
+	if (!blob) {
+		hlog("INIT directtraps: out of memory");
+		return;
+	}
+	memcpy(blob, PrivBlobStart, len);
+	*(uint32 *)(blob + 8) = (uint32)MainTask;
+	*(uint32 *)(blob + 12) = (uint32)SysBase;
+	*(uint32 *)(blob + 16) = (uint32)PrivViolEntry;
+	*(uint32 *)(blob + 20) = (uint32)RAMBaseHost;
+	*(uint32 *)(blob + 24) = (uint32)ROMBaseHost + 0x100000;
+	Disable();
+	*(uint32 *)(blob + 4) = VecGet(0x20);
+	CacheClearU();
+	VecSet(0x20, (uint32)(blob + PRIV_CODE));
+	Enable();
+	priv_blob = blob;
+	hlog("INIT directtraps: privilege violation handler at %lx, previous vector %lx", (ULONG)blob, *(ULONG *)(blob + 4));
+}
+
+static void remove_priv_hook(void)
+{
+	if (!priv_blob)
+		return;
+	uint8 *blob = priv_blob;
+	priv_blob = NULL;
+	bool ours;
+	Disable();
+	*(volatile uint32 *)(blob + 8) = 0;		// passes everything on from now
+	ours = VecGet(0x20) == (uint32)(blob + PRIV_CODE);
+	if (ours)
+		VecSet(0x20, *(uint32 *)(blob + 4));
+	CacheClearU();
+	Enable();
+	hlog("QUIT directtraps: privilege violation %s", ours ? "vector restored" : "vector was taken over, handler left in memory");
+	if (ours)
+		FreeMem(blob, PrivBlobEnd - PrivBlobStart);
 }
 
 // Number of Mac traps taken by the direct vector (heartbeat log), 0 when off
@@ -514,6 +604,106 @@ static void instance_refuse(void)
 	}
 }
 
+/*
+ *  BOOT=<image> (a double-clicked .hfv, see PrefsAmigaBootImage). Amitosh runs
+ *  already: its drop process mounts the image (read-only, as if dropped on the
+ *  window) and this start ends. Else the image becomes the first disk of this run
+ *  (the saved settings stay as they are) and the settings window is skipped.
+ */
+extern const char *PrefsAmigaBootImage(void);
+
+static void boot_image_hand_over(const char *path)
+{
+	Forbid();
+	struct MsgPort *old = FindPort((UBYTE *)INSTANCE_PORT);
+	struct Task *owner = old ? (struct Task *)old->mp_SigTask : NULL;
+	Permit();
+	if (!old || !owner || !task_exists(owner))
+		return;
+	struct instance_port_t *ip = (struct instance_port_t *)old;
+	struct MsgPort *volatile *port_var = NULL;
+	Forbid();
+	if (FindPort((UBYTE *)INSTANCE_PORT) == old && ip->magic == INSTANCE_MAGIC) {
+		peer_win_var = ip->win_var;
+		if (ip->magic2 == INSTANCE_MAGIC2 && ip->drop_job_size == AppDropJobSize())
+			port_var = ip->drop_port_var;
+	}
+	Permit();
+	if (!port_var) {
+		hlog("INIT BOOT %s: the running Amitosh is another version, cannot hand the image over", path);
+		ErrorAlert("Amitosh is already running, and it is another version that cannot take a\n"
+			"double-clicked image. Drop the image on its window instead.");
+		QuitEmulator();
+	}
+	const int r = AppDropHandOver(port_var, path);
+	hlog("INIT BOOT %s: handed to the running Amitosh, answer %ld", path, (long)r);
+	switch (r) {
+		case APPDROP_HO_MOUNTING:
+			break;		// the Mac log and the window title say the rest
+		case APPDROP_HO_NO_DROP:
+			ErrorAlert("Amitosh is already running, but it does not take images from Workbench\n"
+				"(\"Drop files on the Mac window\" is off). Use the Mount tab of\n"
+				"Amitosh Control in the Mac, or switch that setting on.");
+			break;
+		case APPDROP_HO_NOT_IMAGE:
+			ErrorAlert("The running Amitosh did not mount it: this is not a Mac disk image.");
+			break;
+		case APPDROP_HO_NO_ANSWER:
+			ErrorAlert("The running Amitosh did not answer within 30 seconds (busy copying, or hung).");
+			break;
+		default:
+			ErrorAlert("The image could not be handed to the running Amitosh.");
+			break;
+	}
+	QuitEmulator();
+}
+
+// The image first in the disk list of this run; the same image further down is dropped (it
+// must not be opened twice)
+static void boot_image_first(const char *path)
+{
+	static char *old[32];
+	int n = 0;
+	const char *s;
+	while (n < 32 && (s = PrefsFindString("disk", n)) != NULL) {
+		old[n] = strdup(s);
+		n++;
+	}
+	while (PrefsFindString("disk", 0))
+		PrefsRemoveItem("disk", 0);
+	PrefsAddString("disk", path);
+	for (int i = 0; i < n; i++) {
+		if (old[i] && stricmp(old[i][0] == '*' ? old[i] + 1 : old[i], path) != 0)	// "*" = read-only
+			PrefsAddString("disk", old[i]);
+		free(old[i]);
+	}
+	PrefsReplaceInt32("bootdrive", 0);		// the first bootable disk, i.e. this one
+	hlog("INIT BOOT %s: first disk of this run (%ld more), settings window skipped", path, (long)n);
+}
+
+static bool boot_image_check(void)
+{
+	const char *path = PrefsAmigaBootImage();
+	if (!path)
+		return false;
+	const int kind = AppDropImageKind(path);
+	hlog("INIT BOOT %s: kind %ld", path, (long)kind);
+	if (kind <= 0) {
+		ErrorAlert(kind < 0 ? "Amitosh cannot find the image it was started with." :
+			"Amitosh was started with a file that is not a Mac disk image\n"
+			"(an Apple partition map, an HFS volume or a DiskCopy image).");
+		QuitEmulator();
+	}
+	boot_image_hand_over(path);		// returns only when no Amitosh runs
+	if (kind == MNT_CD) {
+		ErrorAlert("A CD image cannot be the start disk. Start Amitosh, then double-click\n"
+			"the image again (or drop it on the Mac window) to mount it.");
+		QuitEmulator();
+	}
+	boot_image_first(path);
+	return true;
+}
+
 static void instance_guard(void)
 {
 	instance_refuse();
@@ -540,6 +730,9 @@ static void instance_guard(void)
 		mp->mp_MsgList.lh_TailPred = (struct Node *)&mp->mp_MsgList.lh_Head;
 		instance_port->win_var = &amitosh_alert_win;
 		instance_port->magic = INSTANCE_MAGIC;
+		instance_port->drop_port_var = AppDropPortVar();
+		instance_port->drop_job_size = AppDropJobSize();
+		instance_port->magic2 = INSTANCE_MAGIC2;
 		AddPort(mp);
 	}
 }
@@ -564,12 +757,169 @@ void RequestQuit(void)
 }
 
 /*
+ *  Forced quit. The presenter calls this about once a second (its UNIT_VBLANK
+ *  watchdog keeps it going when UNIT_MICROHZ stops answering).
+ *
+ *  A quit request is taken by the emulation task in the Mac's next interrupt. A
+ *  Mac that hangs with its interrupts masked never takes one, and the 60 Hz
+ *  process's Ctrl-C fallback (tick_func) needs a running 60 Hz process: with
+ *  timer.device's MICROHZ unit stalled, neither came (0.2.0 on Amigo: Mac Ticks 0,
+ *  SR 2700, the quit confirmed and logged, the emulation task never ended). So,
+ *  QUIT_FORCE_SECS after the request, if QuitEmulator has not been entered, the
+ *  Ctrl-C exception is sent from here and again every 2 s, as a forced quit:
+ *  quit_force makes the exception handler quit even inside a DOS wait (it waits
+ *  for the reply otherwise), and Ctrl-C is put back into the task's exception
+ *  signals in case a nested exception left it out. exec runs the exception the
+ *  next time the task gets the CPU, whatever Mac code it is in. Inside
+ *  QuitEmulator, a 60 Hz process that has not stopped after 2 s gets its timer
+ *  request aborted, which wakes it.
+ */
+#define QUIT_FORCE_SECS 3
+
+/*
+ *  60 Hz watchdog (presenter, about once a second). When timer.device's MICROHZ
+ *  unit stops answering (seen on FS-UAE, 2026-12-09), the 60 Hz process waits for
+ *  ever and the Mac gets no more interrupts: Ticks stop, the Mac freezes. If the
+ *  process has not ticked for 2 s, its request is aborted; it comes back at once
+ *  and the process sends a new one (a new MICROHZ request is what released the
+ *  stall when it was seen). Debug pref tickstalltest makes such a stall.
+ */
+void TickWatch(void)
+{
+	static ULONG last_beats = 0, still = 0, kicks = 0;
+	if (!tick_proc_active || quit_stage != QS_NONE)
+		return;
+	const ULONG b = tick_beats;
+	if (b != last_beats) {
+		last_beats = b;
+		still = 0;
+		return;
+	}
+	if (++still < 2)
+		return;
+	still = 0;
+	bool aborted = false;
+	Forbid();
+	struct timerequest *io = tick_timer_io;
+	if (io && !CheckIO((struct IORequest *)io)) {
+		AbortIO((struct IORequest *)io);
+		aborted = true;
+	}
+	Permit();
+	if (aborted && ++kicks <= 20)
+		hlog("WARNING TICK the 60 Hz process has not ticked for 2 s (timer.device did not answer): "
+			"its request is aborted and sent again (%lu)", (unsigned long)kicks);
+}
+
+static ULONG quit_now_secs(void)
+{
+	ULONG secs, micros;
+	CurrentTime(&secs, &micros);
+	return secs;
+}
+
+void QuitWatch(void)
+{
+	static ULONG asked = 0, kicked = 0, stage_since = 0;
+	static int last_stage = -1;
+	static bool told_late = false;
+	if (!amiga_quit_request && quit_stage == QS_NONE)
+		return;
+	const ULONG now = quit_now_secs();
+	if (!asked)
+		asked = now;
+	if (quit_stage == QS_NONE) {
+		if (now - asked < QUIT_FORCE_SECS || now - kicked < 2)
+			return;
+		kicked = now;
+		if (!quit_force || (!told_late && now - asked >= 20)) {
+			if (quit_force)
+				told_late = true;
+			hlog("WARNING QUIT the emulation task has not taken the quit request for %lu s (Mac SR %04lx, Ticks %lu, "
+				"task state %ld, signals wait %08lx received %08lx exception %08lx): %s", (unsigned long)(now - asked),
+				(unsigned long)EmulatedSR, (unsigned long)ReadMacInt32(0x16a), (long)MainTask->tc_State,
+				(unsigned long)MainTask->tc_SigWait, (unsigned long)MainTask->tc_SigRecvd,
+				(unsigned long)MainTask->tc_SigExcept, quit_force ? "still forcing it" : "forcing the quit");
+		}
+		if (!quit_force)
+			QuitReason = "forced quit: the emulation task did not take the quit request";
+		quit_force = 1;
+		if (SuperForceQuit())		// pref supervisor: through ExitIntr
+			return;
+		Disable();
+		if (quit_stage == QS_NONE)
+			MainTask->tc_SigExcept |= SIGBREAKF_CTRL_C;
+		Enable();
+		Signal(MainTask, SIGBREAKF_CTRL_C);
+		return;
+	}
+	if (quit_stage != last_stage) {
+		last_stage = quit_stage;
+		stage_since = now;
+		return;
+	}
+	if (quit_stage == QS_TICK && now - stage_since >= 2) {
+		stage_since = now;
+		bool aborted = false;
+		Forbid();
+		struct timerequest *io = tick_timer_io;
+		if (io && !CheckIO((struct IORequest *)io)) {
+			AbortIO((struct IORequest *)io);
+			aborted = true;
+		}
+		Permit();
+		hlog("WARNING QUIT the 60 Hz process has not stopped after 2 s: %s", aborted ?
+			"its timer request is aborted to wake it" : "no timer request of it in flight");
+	}
+}
+
+/*
  *  Main program
  */
 
 extern void PrefsAmigaKeywords(int argc, char **argv);
 extern void PrefsAmigaPreScan(int argc, char **argv);
 extern bool PrefsPreStartCheck(void);
+
+/*
+ *  Keyboard layout (keylayout.h): read the Amiga's default keymap, decide the
+ *  Mac layout. rsrc_patches.cpp puts it into 'itlb' 0 as the Mac loads it.
+ */
+
+int KeyLayoutChosen = KL_KEEP;		// KCHR id for itlb 0, or KL_KEEP
+volatile int KeyLayoutMac = 0;		// the layout the Mac uses (set when itlb 0 loads)
+
+static void keylayout_init(void)
+{
+	char name[32];
+	name[0] = 0;
+	struct Library *KeymapBase = OpenLibrary((STRPTR)"keymap.library", 37);
+	if (KeymapBase) {
+		struct KeyMap *km = AskKeyMapDefault();
+		struct KeyMapResource *kr = (struct KeyMapResource *)OpenResource((STRPTR)"keymap.resource");
+		if (km && kr) {
+			Forbid();
+			for (struct Node *n = kr->kr_List.lh_Head; n->ln_Succ; n = n->ln_Succ)
+				if (&((struct KeyMapNode *)n)->kn_KeyMap == km) {
+					if (n->ln_Name)
+						strncpy(name, n->ln_Name, sizeof(name) - 1);
+					name[sizeof(name) - 1] = 0;
+					break;
+				}
+			Permit();
+		}
+		CloseLibrary(KeymapBase);
+	}
+	const char *pref = PrefsFindString("keylayout");
+	KeyLayoutChosen = kl_choose(pref, name);
+	const struct kl_map *m = kl_find(name);
+	hlog("INIT keyboard: Amiga keymap \"%s\", pref keylayout %s: Mac layout %s%s",
+		name, pref ? pref : "auto (not set)",
+		KeyLayoutChosen == KL_KEEP ? "left as the Mac has it" : "KCHR ",
+		KeyLayoutChosen == KL_KEEP ? "" : (m && m->kchr == KeyLayoutChosen ? m->mac : "(by number)"));
+	if (KeyLayoutChosen != KL_KEEP)
+		KeyLayoutMac = KeyLayoutChosen;
+}
 
 int main(int argc, char **argv)
 {
@@ -578,6 +928,7 @@ int main(int argc, char **argv)
 	ROMBaseHost = NULL;
 	MainTask = FindTask(NULL);
 	hlog("INIT Amitosh " AMITOSH_VERSION ", main() entered, task %lx", (ULONG)MainTask);
+	BootMark(0);
 	struct DateStamp ds;
 	DateStamp(&ds);
 	srand(ds.ds_Tick);
@@ -630,6 +981,7 @@ int main(int argc, char **argv)
 	hlog("INIT libraries open: cybergraphics %s, picasso96 %s",
 		CyberGfxBase ? "yes" : "NO", P96Base ? "yes" : "no");
 	// Read preferences
+	BootStep("libraries");
 	hlog("INIT reading preferences");
 	PrefsAmigaPreScan(argc, argv);		// CONFIG=<name> must be known before the prefs load
 	PrefsInit(NULL, argc, argv);
@@ -658,11 +1010,14 @@ int main(int argc, char **argv)
 	SysInit();
 	hlog("INIT SysInit done");
 
+	// A double-clicked image: to the running Amitosh, or the start disk of this run
+	const bool boot_image = boot_image_check();
+
 	// One Amitosh at a time: say so before showing a second settings window
 	instance_refuse();
 
 	// Show preferences editor
-	if (!PrefsFindBool("nogui"))
+	if (!PrefsFindBool("nogui") && !boot_image)
 		if (!PrefsEditor())
 			QuitEmulator();
 
@@ -672,6 +1027,13 @@ int main(int argc, char **argv)
 	if (!PrefsPreStartCheck())
 		QuitEmulator();
 	hlog("INIT start-up checks passed");
+	// The 68060 copyback note is shown once (precheck.c); the log has the cache mode every time
+	if (SysBase->AttnFlags & AFF_68060)
+		hlog("INIT 68060 data cache: %s%s", (CacheControl(0, 0) & CACRF_CopyBack) ? "copyback" : "write-through",
+			OpenResource((STRPTR)"uae.resource") ? " (UAE-based emulator)" : "");
+
+	// The Mac keyboard layout that matches the Amiga keymap (keylayout.h)
+	keylayout_init();
 
 	// One Amitosh at a time: a second start would zero the first one's low memory
 	// and hang. A port left behind by a task that is gone (unclean exit) is removed.
@@ -721,8 +1083,15 @@ int main(int argc, char **argv)
 		WarningAlert(GetString(STR_SMALL_RAM_WARN));
 		RAMSize = 1024*1024;
 	}
+	BootStep("checks and timer");
 	hlog("INIT allocating Mac RAM, %ld bytes", (long)RAMSize);
-	RAMBaseHost = (uint8 *)AllocVec(RAMSize + 0x100000 + CALIB_BYTES, MEMF_PUBLIC | MEMF_CLEAR);
+	// Not MEMF_CLEAR: clearing 32 MB took 0.8-1 s of every start (A4000, FS-UAE), and the Mac
+	// does not need it: the ROM sets up its RAM itself, a Mac Restart runs on dirty RAM, and
+	// ShapeShifter allocates its Mac memory without clearing. Only the ROM area is cleared
+	// (a 512 KB ROM leaves half of it), and the calibration area after it.
+	RAMBaseHost = (uint8 *)AllocVec(RAMSize + 0x100000 + CALIB_BYTES, MEMF_PUBLIC);
+	if (RAMBaseHost)
+		memset(RAMBaseHost + RAMSize, 0, 0x100000 + CALIB_BYTES);
 	if (RAMBaseHost == NULL) {
 		// the ROM goes behind the RAM, so it has to fit in the same block
 		uint32 newRAMSize = (AvailMem(MEMF_LARGEST) - 0x100000 - CALIB_BYTES - 64) & 0xfff00000;
@@ -739,6 +1108,7 @@ int main(int argc, char **argv)
 			ErrorAlert(STR_NO_MEM_ERR);
 			QuitEmulator();
 		}
+		memset(RAMBaseHost + RAMSize, 0, 0x100000 + CALIB_BYTES);
 	}
 	RAMBaseMac = (uint32)RAMBaseHost;
 	hlog("INIT Mac RAM at %08lx, ROM at %08lx, largest free block %ld", (long)RAMBaseHost,
@@ -754,14 +1124,17 @@ int main(int argc, char **argv)
 	// Load Mac ROM
 	BPTR rom_fh = Open(rom_path ? (char *)rom_path : (char *)ROM_FILE_NAME, MODE_OLDFILE);
 	if (rom_fh == 0) {
+		hlog("INIT ROM %s cannot be opened, error %ld", rom_path ? rom_path : ROM_FILE_NAME, (long)IoErr());
 		ErrorAlert(STR_NO_ROM_FILE_ERR);
 		QuitEmulator();
 	}
+	BootStep("Mac RAM");
 	hlog("INIT reading ROM %s", rom_path ? rom_path : ROM_FILE_NAME);
 	printf(GetString(STR_READING_ROM_FILE));
 	Seek(rom_fh, 0, OFFSET_END);
 	ROMSize = Seek(rom_fh, 0, OFFSET_CURRENT);
 	if (ROMSize != 512*1024 && ROMSize != 1024*1024) {
+		hlog("INIT ROM is %ld bytes", (long)ROMSize);
 		ErrorAlert(STR_ROM_SIZE_ERR);
 		Close(rom_fh);
 		QuitEmulator();
@@ -790,11 +1163,13 @@ int main(int argc, char **argv)
 	SuperPrepare();		// pref supervisor: decides whether the ROM gets patched for it
 
 	// Initialize everything
+	BootStep("ROM read");
 	hlog("INIT ROM loaded, %ld bytes; cpu attn %lx; InitAll", (long)ROMSize, (ULONG)attn);
 	if (!InitAll(NULL)) {
 		hlog("INIT InitAll FAILED");
 		QuitEmulator();
 	}
+	BootStep("InitAll");
 	hlog("INIT InitAll done");
 	agent_init();
 	hlog("INIT agent_init done");
@@ -818,8 +1193,16 @@ int main(int argc, char **argv)
 	// The Mac owns address 4: keep exec's pointer there (Mac OS 8.1 Setup Assistant)
 	install_abs4_guard();
 
+	ssp_base_start = ReadSSPBase();
+	hlog("INIT supervisor stack: %ld bytes in use (top %08lx)",
+		(long)((ULONG)SysBase->SysStkUpper - ssp_base_start), (ULONG)SysBase->SysStkUpper);
+
 	hlog("INIT clearing low memory, installing handlers");
 	memset((UBYTE *) 8, 0, 0x2000-8);
+#ifdef AMITOSH_LOWWATCH		// diagnostic: does the Mac write between $2000 and $3FFF?
+	if ((ULONG)FindName(&SysBase->MemList, (UBYTE *) "chip memory") >= 0x4000)
+		memset((UBYTE *) 0x2000, 0xa5, 0x2000);
+#endif
 
 	// Install trap handler
 	EmulatedSR = 0x2700;
@@ -830,8 +1213,17 @@ int main(int argc, char **argv)
 	if (PrefsFindInt32("alinetest") > 0)
 		aline_test(PrefsFindInt32("alinetest"));
 #ifndef AMITOSH_TRACE		// the trace build has to see every trap
-	if (PrefsFindBool("directaline"))
-		install_aline_hook();
+	{
+		// Both vectors direct: pref directtraps 1, or -1 on a 68060 (off by default),
+		// where it was measured (A4000, 2026-12-15); directaline alone as before
+		int32 dt = PrefsFindInt32("directtraps");
+		if (dt < 0)
+			dt = (SysBase->AttnFlags & AFF_68060) ? 1 : 0;
+		if (dt || PrefsFindBool("directaline"))
+			install_aline_hook();
+		if (dt)
+			install_priv_hook();
+	}
 #endif
 	SuperInstall();		// on top of the A-line vector
 
@@ -855,6 +1247,7 @@ int main(int argc, char **argv)
 	}
 
 	// Start XPRAM watchdog process
+	BootStep("handlers");
 	hlog("INIT starting XPRAM watchdog and 60Hz tick processes");
 	xpram_proc = CreateNewProcTags(
 		NP_Entry, (ULONG)xpram_func,
@@ -882,6 +1275,7 @@ int main(int argc, char **argv)
 
 	// Swap stack to Mac RAM area (no DOS calls, so no hlog, from this task after this point)
 	hlog("INIT swapping stack and starting the ROM (last line from the emulation task)");
+	BootMark(1);
 	stack_swap.stk_Lower = RAMBaseHost;
 	stack_swap.stk_Upper = (ULONG)RAMBaseHost + RAMSize;
 	stack_swap.stk_Pointer = RAMBaseHost + 0x8000;
@@ -1037,7 +1431,12 @@ void QuitEmulator(void)
 #endif
 	// A late fallback Ctrl-C from tick_func must not enter here a second time
 	SetExcept(0, SIGBREAKF_CTRL_C | IRQSigMask);
+	quit_stage = QS_ENTERED;
 	SuperStop();		// from here on Mac code (if any) runs in user mode
+	// Every quit step is logged just before it runs, so that a tester's log shows the last step
+	// reached when the Amiga goes down. On the Mac's stack only mlog (queued, no DOS); written
+	// once the stack is back, then each line is flushed to the disk at once (hlog_sync).
+	mlog("QUIT step: QuitEmulator entered (%s)", QuitReason ? QuitReason : "quit request");
 	if (!stack_swapped)
 		hlog("QUIT QuitEmulator() entered");
 #ifdef AMITOSH_VIDLOG
@@ -1060,8 +1459,10 @@ void QuitEmulator(void)
 	kvlog("QUIT stopping 60Hz\n");
 #endif
 	// Stop 60Hz process
+	mlog("QUIT step: stopping the 60 Hz process");
 	if (tick_proc) {
 		SetSignal(0, SIGF_SINGLE);
+		quit_stage = QS_TICK;		// QuitWatch aborts its timer request if it does not come back
 		tick_proc_active = false;
 		Wait(SIGF_SINGLE);
 	}
@@ -1070,33 +1471,42 @@ void QuitEmulator(void)
 	kvlog("QUIT stopping xpram\n");
 #endif
 	// Stop XPRAM watchdog process
+	mlog("QUIT step: stopping the XPRAM process");
 	if (xpram_proc) {
 		SetSignal(0, SIGF_SINGLE);
+		quit_stage = QS_XPRAM;
 		xpram_proc_active = false;
 		Wait(SIGF_SINGLE);
 	}
+	quit_stage = QS_PAST;
 
 	// Restore stack
 	if (stack_swapped) {
 		stack_swapped = false;
 		StackSwap(&stack_swap);
 	}
+	SetSignal(0, SIGBREAKF_CTRL_C);		// or the C library's break check ends the cleanup
+	hlog_flush_deferred();				// lines from Mac context, now that DOS is safe
+	hlog_sync(1);
+	hlog("QUIT step: stack restored; TimerHostStop");
 	TimerHostStop();					// before the interrupt signal is freed
+	hlog("QUIT step: ProfileStop, CalibExit");
 	ProfileStop();
 	CalibExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("QUIT mark 1\n");
 #endif
 
-	SetSignal(0, SIGBREAKF_CTRL_C);		// or the C library's break check ends the cleanup
-	hlog_flush_deferred();				// lines from Mac context, now that DOS is safe
+	hlog_flush_deferred();
 	ChipListCheck("QUIT stack restored");
+	hlog("QUIT step: agent_exit");
 	agent_exit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("QUIT agent_exit done\n");
 #endif
 
 	// Remove exception handler
+	hlog("QUIT step: exception handler and signals");
 	if (IRQSig >= 0) {
 		SetExcept(0, SIGBREAKF_CTRL_C | IRQSigMask);
 		MainTask->tc_ExceptCode = OldExceptionHandler;
@@ -1109,7 +1519,9 @@ void QuitEmulator(void)
 	}
 
 	// Remove the direct A-line vector, then the trap handler
+	hlog("QUIT step: removing vectors (supervisor, A-line, trap handler, ExecBase guard)");
 	SuperRemove();
+	remove_priv_hook();
 	remove_aline_hook();
 	MainTask->tc_TrapCode = OldTrapHandler;
 	remove_abs4_guard();
@@ -1125,9 +1537,11 @@ void QuitEmulator(void)
 	dump_chip_freelist("before ExitAll");
 #endif
 	// Deinitialize everything
+	hlog("QUIT step: CAS2 hook");
 	remove_cas2_hook();
 	ExitAll();
 	ChipListCheck("QUIT drivers closed");
+	hlog("QUIT step: AppDropExit (drop process)");
 	AppDropExit();		// after the presenter process (in ExitAll) stopped sending it drops
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("QUIT ExitAll done\n");
@@ -1137,6 +1551,7 @@ void QuitEmulator(void)
 #endif
 
 	// Delete RAM/ROM area
+	hlog("QUIT step: freeing Mac RAM/ROM and scratch memory");
 	if (RAMBaseHost)
 		FreeVec(RAMBaseHost);
 
@@ -1151,6 +1566,7 @@ void QuitEmulator(void)
 	ChipListCheck("QUIT Mac memory freed");
 
 	// Close timer.device
+	hlog("QUIT step: timer.device, SysExit");
 	if (TimerBase)
 		CloseDevice((struct IORequest *)timereq);
 	if (timereq)
@@ -1163,11 +1579,25 @@ void QuitEmulator(void)
 #endif
 
 	// Exit preferences
+	hlog("QUIT step: PrefsExit");
 	PrefsExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("QUIT PrefsExit done\n");
 #endif
 	instance_release();
+	*(volatile uint32 *)4 = (uint32)SysBase;	// the Mac is gone: address 4 is exec's again for good
+	if (ssp_base_start) {
+		// Quitting inside our task exception: exec's return address stays on the
+		// supervisor stack (4 bytes per level). Take exactly that off, nothing else.
+		const ULONG depth = ExcDepth;
+		const ULONG found = SspDrop(ssp_base_start, depth * 4);
+		const ULONG now = ReadSSPBase();
+		hlog("QUIT supervisor stack: %ld bytes in use at the start, %ld now; quit inside %lu task exception(s): %s",
+			(long)((ULONG)SysBase->SysStkUpper - ssp_base_start), (long)((ULONG)SysBase->SysStkUpper - now),
+			(unsigned long)depth, !depth ? "nothing to drop" :
+			now == ssp_base_start ? "exec's return address(es) dropped" :
+			found == ssp_base_start - depth * 4 ? "dropped, but the stack moved" : "NOT dropped, the stack is not as expected");
+	}
 	hlog("QUIT done");
 
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
@@ -1192,6 +1622,7 @@ void QuitEmulator(void)
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("QUIT exit(0)\n");
 #endif
+	hlog("QUIT step: libraries closed, exit(0): the program is unloaded next");
 	exit(0);
 }
 
@@ -1453,9 +1884,15 @@ static __saveds void tick_func(void)
 				timer_io->tr_time.tv_secs = 0;
 				timer_io->tr_time.tv_micro = TICK_MICROS;
 				SendIO((struct IORequest *)timer_io);
+				tick_timer_io = timer_io;
 			}
 		}
 	}
+	// Debug pref tickstalltest N: N s after the start, one request asks for an
+	// hour, as if timer.device stopped answering (QuitWatch test)
+	const int32 stall_test = PrefsFindInt32("tickstalltest");
+	if (stall_test > 0)
+		hlog("TICK pref tickstalltest %ld: the 60 Hz process stops %ld s after the start", (long)stall_test, (long)stall_test);
 
 	if (!soft && !timer_mask) {
 		// No timer.device request: Wait(0) would sleep for ever and the Mac would
@@ -1486,6 +1923,10 @@ static __saveds void tick_func(void)
 				timer_io->tr_node.io_Command = TR_ADDREQUEST;
 				timer_io->tr_time.tv_secs = 0;
 				timer_io->tr_time.tv_micro = TICK_MICROS;
+				if (stall_test > 0 && tick_beats == (ULONG)stall_test * 60) {
+					hlog("TICK tickstalltest: this request comes back in an hour");
+					timer_io->tr_time.tv_secs = 3600;
+				}
 				SendIO((struct IORequest *)timer_io);
 			}
 			tick_beats++;
@@ -1571,6 +2012,9 @@ static __saveds void tick_func(void)
 		FreeSignal(soft_sig);
 
 	// Stop timer
+	Forbid();
+	tick_timer_io = NULL;		// QuitWatch leaves it alone from now
+	Permit();
 	if (timer_io) {
 		if (timer_mask) {
 			if (!CheckIO((struct IORequest *)timer_io))
@@ -1631,7 +2075,7 @@ void ErrorAlert(const char *text)
 	req.es_Title = (UBYTE *)GetString(STR_ERROR_ALERT_TITLE);
 	req.es_TextFormat = (UBYTE *)GetString(STR_GUI_ERROR_PREFIX);
 	req.es_GadgetFormat = (UBYTE *)GetString(STR_QUIT_BUTTON);
-	char wrapped[1100];
+	static char wrapped[2400];		// the start-up checks: several long problems
 	text_wrap(text, wrapped, sizeof(wrapped), 64);
 	EasyRequest(alert_window(), &req, NULL, (ULONG)wrapped);
 }
@@ -1655,7 +2099,7 @@ void WarningAlert(const char *text)
 	req.es_Title = (UBYTE *)GetString(STR_WARNING_ALERT_TITLE);
 	req.es_TextFormat = (UBYTE *)GetString(STR_GUI_WARNING_PREFIX);
 	req.es_GadgetFormat = (UBYTE *)GetString(STR_OK_BUTTON);
-	char wrapped[1100];
+	static char wrapped[2400];		// the start-up checks: several long problems
 	text_wrap(text, wrapped, sizeof(wrapped), 64);
 	EasyRequest(alert_window(), &req, NULL, (ULONG)wrapped);
 }
@@ -1675,7 +2119,7 @@ bool ChoiceAlert(const char *text, const char *pos, const char *neg)
 	req.es_Title = (UBYTE *)GetString(STR_WARNING_ALERT_TITLE);
 	req.es_TextFormat = (UBYTE *)GetString(STR_GUI_WARNING_PREFIX);
 	req.es_GadgetFormat = (UBYTE *)str;
-	char wrapped[1100];
+	static char wrapped[2400];		// the start-up checks: several long problems
 	text_wrap(text, wrapped, sizeof(wrapped), 64);
 	return EasyRequest(alert_window(), &req, NULL, (ULONG)wrapped);
 }
@@ -2094,6 +2538,39 @@ void __saveds TrapCrashHandler(trap_regs *r)
 	crash_report("unexpected CPU exception", r);
 }
 
+/*
+ *  Zero watch: who writes Mac address 0. Address 0 is compared around every EmulOp:
+ *  a change inside one names that EmulOp, a change between two names the Mac code that
+ *  ran after the previous one (pc of the next EmulOp). The first 8 changes are kept for
+ *  the HEARTBEAT log; a jump to 0 runs whatever is stored there. The one write in
+ *  every start is ours: the ROM patch at $CCAA (rom_patches.cpp, from Basilisk) puts
+ *  ScratchMem there as a fake master pointer for NIL handles (seen 2026-12-11: between
+ *  EmulOps CLKNOMEM and FIX_MEMSIZE, op #51, Mac ticks 0). A debug build only
+ *  (EXTRADEFS=-DAMITOSH_ZEROWATCH): two Chip RAM reads per EmulOp are slow on PiStorm.
+ */
+ZeroWatchData ZeroWatch;	// stays empty without AMITOSH_ZEROWATCH
+
+#ifdef AMITOSH_ZEROWATCH
+static void zero_watch_note(int inside, uint32 value, uint16 opcode, uint32 pc)
+{
+	ZeroWatchData &z = ZeroWatch;
+	if (z.n < ZERO_WATCH_MAX) {
+		ZeroWatchEntry &e = z.e[z.n];
+		e.inside = inside;
+		e.value = value;
+		e.old = z.seen;
+		e.opcode = opcode;
+		e.prev_opcode = z.prev_op;
+		e.pc = pc;
+		e.prev_pc = z.prev_pc;
+		e.ops = emul_op_count;
+		e.ticks = ReadMacInt32(0x16a);
+	}
+	z.n++;
+	z.seen = value;
+}
+#endif
+
 void __saveds IllInstrHandler(trap_regs *r)
 {
 //	D(bug("IllInstrHandler/%ld\n", __LINE__));
@@ -2137,6 +2614,8 @@ void __saveds IllInstrHandler(trap_regs *r)
 		// Disable interrupts
 		uint16 sr = EmulatedSR;
 		EmulatedSR |= 0x0700;
+		const uint16 outer_sr = EmulOpCallerSR;
+		EmulOpCallerSR = sr;
 
 		// Call opcode routine
 		emul_op_last = opcode;
@@ -2146,9 +2625,22 @@ void __saveds IllInstrHandler(trap_regs *r)
 		emul_op_count++;
 		const ULONG outer_op = prof_op;		// profiler
 		prof_op = opcode;
+#ifdef AMITOSH_ZEROWATCH
+		const uint32 z0 = *(volatile uint32 *)0;	// who writes Mac address 0 (HEARTBEAT zero)
+		if (z0 != ZeroWatch.seen)
+			zero_watch_note(0, z0, opcode, r->pc);
+#endif
 		in_emulop++;
 		EmulOp(opcode, (M68kRegisters *)r);
 		in_emulop--;
+		EmulOpCallerSR = outer_sr;
+#ifdef AMITOSH_ZEROWATCH
+		const uint32 z1 = *(volatile uint32 *)0;
+		if (z1 != z0)
+			zero_watch_note(1, z1, opcode, r->pc);
+		ZeroWatch.prev_op = opcode;
+		ZeroWatch.prev_pc = r->pc;
+#endif
 		r->pc += 2;
 
 		// Restore interrupts. RESET replaces the ROM's move #$2700,sr at $8C:
@@ -2156,6 +2648,17 @@ void __saveds IllInstrHandler(trap_regs *r)
 		// while the ROM rebuilds the vectors.
 		prof_op = outer_op;
 		EmulatedSR = opcode == M68K_EMUL_OP_RESET ? (uint16)0x2700 : sr;
+		if (hang_test_go && opcode == M68K_EMUL_OP_IRQ) {
+			// pref hangtest: leave the Mac's interrupt handler into a loop that
+			// never ends, interrupts off, outside any EmulOp
+			static const uint16 priv_loop[] = { 0x46fc, 0x2700, 0x60fa };	// move #$2700,sr ; bra.s *-4
+			static const uint16 plain_loop[] = { 0x60fe };				// bra.s *
+			mlog("WARNING FREEZE hangtest: the Mac now runs a %s loop at sr 2700",
+				hang_test_go > 0 ? "privileged-instruction" : "plain");
+			r->pc = hang_test_go > 0 ? (uint32)priv_loop : (uint32)plain_loop;
+			EmulatedSR = 0x2700;
+			hang_test_go = 0;
+		}
 		if ((EmulatedSR & 0x0700) == 0 && InterruptFlags)
 			Signal(MainTask, IRQSigMask);
 	}

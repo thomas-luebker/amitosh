@@ -40,10 +40,12 @@ struct settings {
 	unsigned long ahi_id;		/* with SOUND_AHI: the AHI audio mode ID, 0 = the default mode of the AHI preferences */
 	int  agent;			/* host channel for the Mac-side Amitosh Control application (pref "agent") */
 	int  modeswitch;		/* the Mac may change colour depth and window size (pref "modeswitch") */
-	int  idlewait;			/* sleep while the Mac is idle (pref "idlewait", experimental) */
+	int  idlewait;			/* sleep while the Mac is idle (pref "idlesleep", on by default; was "idlewait") */
 	int  remote;			/* remote control from the Amiga side (pref "remote", needs agent) */
 	int  clipboard;			/* text clipboard shared with the Amiga (pref "clipboard") */
 	int  appdrop;			/* files and images dropped on the Mac window (pref "appdrop") */
+	int  scale2x;			/* a window shows a small Mac size twice as large (pref "scale2x") */
+	int  wheel;			/* the mouse wheel scrolls Mac windows (pref "wheel") */
 	char config[CONFIG_NAME];	/* the active configuration, "Default" = ENVARC:Amitosh_prefs */
 	int  fresh;			/* nothing was saved before: the ROM in rom[] was only found, not chosen (first-boot assistant uses its recommended defaults) */
 };
@@ -95,6 +97,11 @@ int  memory_index(int mb);
 int  ahi_installed(void);
 int  ahi_pick(void *window, unsigned long *id);
 void ahi_mode_label(unsigned long id, char *out, int outlen);
+/* NULL = the AHI mode (0 = AHI's default mode) can be used; else why not, in plain words
+   ("AHI has no audio mode ...", "... this Amiga has no ZZ9000AX"). Opens ahi.device for
+   the moment unless AHIBase is set; never allocates the hardware (soundpref.h,
+   ahi_driver_hardware). The mode requester of ahi_pick lists only modes that pass */
+const char *ahi_mode_problem(unsigned long id);
 /* One line of plain words about a ROM file; returns 1 if it can be used */
 int  rom_verdict(const char *path, char *out, int outlen);
 /* Look for a usable ROM (see rom_scan). 1 = found */

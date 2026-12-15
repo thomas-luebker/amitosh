@@ -66,6 +66,16 @@ void AudioReset(void)
  *  Get audio info
  */
 
+// Amitosh: Mac code called from the component dispatcher runs at the caller's
+// interrupt level, as on a Mac. An EmulOp raises the emulated mask to 7, and
+// with that the Apple Mixer of Mac OS 8.1 refuses AddSource with
+// interruptsMaskedErr (-624): no sound channel could ever be opened.
+#ifdef AMIGA
+extern void AudioExecute68k(uint32 addr, M68kRegisters *r);	// audio_amiga.cpp
+#else
+#define AudioExecute68k Execute68k
+#endif
+
 static int32 AudioGetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 {
 	D(bug(" AudioGetInfo %lc%lc%lc%lc, infoPtr %08lx, source ID %08lx\n", (long)(selector >> 24), (long)((selector >> 16) & 0xff), (long)((selector >> 8) & 0xff), (long)(selector & 0xff), infoPtr, sourceID));
@@ -169,7 +179,7 @@ static int32 AudioGetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 			r.d[0] = selector;
 			r.a[1] = sourceID;
 			r.a[2] = AudioStatus.mixer;
-			Execute68k(audio_data + adatGetInfo, &r);
+			AudioExecute68k(audio_data + adatGetInfo, &r);
 			D(bug("  delegated to Apple Mixer, returns %08lx\n", r.d[0]));
 			return r.d[0];
 	}
@@ -257,7 +267,7 @@ static int32 AudioSetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
 			r.d[0] = selector;
 			r.a[1] = sourceID;
 			r.a[2] = AudioStatus.mixer;
-			Execute68k(audio_data + adatSetInfo, &r);
+			AudioExecute68k(audio_data + adatSetInfo, &r);
 			D(bug("  delegated to Apple Mixer, returns %08lx\n", r.d[0]));
 			return r.d[0];
 	}
@@ -269,7 +279,37 @@ static int32 AudioSetInfo(uint32 infoPtr, uint32 selector, uint32 sourceID)
  *  Sound output component dispatch
  */
 
+static int32 AudioDispatchInner(uint32 params, uint32 globals);
+
+#ifdef AMIGA
+#include "prefs.h"
+extern "C" void mlog(const char *, ...);
+// Tester log: the first calls the Sound Manager makes to our output component,
+// with results (pref "soundtrace" N calls). Shows where Mac OS gives up on it.
+static int32 audio_trace_left = -1;
+#endif
+
 int32 AudioDispatch(uint32 params, uint32 globals)
+{
+#ifdef AMIGA
+	if (audio_trace_left < 0)
+		audio_trace_left = PrefsFindInt32("soundtrace");
+	if (audio_trace_left > 0) {
+		const int16 what = (int16)ReadMacInt16(params + cp_what);
+		const uint32 p = params + cp_params;
+		const uint32 a0 = ReadMacInt32(p), a1 = ReadMacInt32(p + 4), a2 = ReadMacInt32(p + 8);
+		const int32 res = AudioDispatchInner(params, globals);
+		audio_trace_left--;
+		mlog("AUDIO call %ld (params %08lx %08lx %08lx) -> %ld; mixer %08lx, sources %ld",
+			(long)what, (unsigned long)a0, (unsigned long)a1, (unsigned long)a2, (long)res,
+			(unsigned long)AudioStatus.mixer, (long)AudioStatus.num_sources);
+		return res;
+	}
+#endif
+	return AudioDispatchInner(params, globals);
+}
+
+static int32 AudioDispatchInner(uint32 params, uint32 globals)
 {
 	D(bug("AudioDispatch params %08lx (size %ld), what %ld\n", params, (long)ReadMacInt8(params + cp_paramSize), (long)(int16)ReadMacInt16(params + cp_what)));
 	M68kRegisters r;
@@ -387,6 +427,9 @@ int32 AudioDispatch(uint32 params, uint32 globals)
 				WriteMacInt16(p, M68K_RTS); p += 2;	// rts
 				if (p - audio_data != adatData)
 					goto adat_error;
+
+				// A fresh heap block that may have held code before: see InstallExtFS()
+				FlushCodeCache(Mac2HostAddr(audio_data), SIZEOF_adat);
 			}
 			AudioAvailable = true;
 			if (open_count == 0)
@@ -405,7 +448,7 @@ adat_error:	printf("FATAL: audio component data block initialization error\n");
 					if (AudioStatus.mixer) {
 						// Close Apple Mixer
 						r.a[0] = AudioStatus.mixer;
-						Execute68k(audio_data + adatCloseMixer, &r);
+						AudioExecute68k(audio_data + adatCloseMixer, &r);
 						AudioStatus.mixer = 0;
 					}
 					r.a[0] = audio_data;
@@ -463,7 +506,7 @@ adat_error:	printf("FATAL: audio component data block initialization error\n");
 			r.a[0] = audio_data + adatMixer;
 			r.d[0] = 0;
 			r.a[1] = audio_data + adatData;
-			Execute68k(audio_data + adatOpenMixer, &r);
+			AudioExecute68k(audio_data + adatOpenMixer, &r);
 			AudioStatus.mixer = ReadMacInt32(audio_data + adatMixer);
 			D(bug(" OpenMixer() returns %08lx, mixer %08lx\n", r.d[0], AudioStatus.mixer));
 			return r.d[0];
@@ -496,7 +539,7 @@ adat_error:	printf("FATAL: audio component data block initialization error\n");
 			r.d[0] = ReadMacInt16(p + 4);
 			r.a[0] = ReadMacInt32(p);
 			r.a[1] = AudioStatus.mixer;
-			Execute68k(audio_data + adatStartSource, &r);
+			AudioExecute68k(audio_data + adatStartSource, &r);
 			D(bug(" returns %08lx\n", r.d[0]));
 			return noErr;
 
@@ -510,7 +553,7 @@ delegate:	// Delegate call to Apple Mixer
 			D(bug(" delegating call to Apple Mixer\n"));
 			r.a[0] = AudioStatus.mixer;
 			r.a[1] = params;
-			Execute68k(audio_data + adatDelegateCall, &r);
+			AudioExecute68k(audio_data + adatDelegateCall, &r);
 			D(bug(" returns %08lx\n", r.d[0]));
 			return r.d[0];
 
@@ -520,7 +563,7 @@ delegate:	// Delegate call to Apple Mixer
 			r.a[0] = ReadMacInt32(p + 4);
 			r.a[1] = ReadMacInt32(p + 8);
 			r.a[2] = AudioStatus.mixer;
-			Execute68k(audio_data + adatPlaySourceBuffer, &r);
+			AudioExecute68k(audio_data + adatPlaySourceBuffer, &r);
 			D(bug(" returns %08lx\n", r.d[0]));
 			return r.d[0];
 

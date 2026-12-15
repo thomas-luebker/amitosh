@@ -66,7 +66,8 @@ static void mon_write_byte_b2(uintptr adr, uint32 b)
 
 #if defined(AMIGA) || defined(__amigaos__)
 extern "C" void hlog(const char *, ...);	// kprintf.c: tester log, one line per init step
-#define HL(x) hlog(x)
+void BootStep(const char *what);	// profile_amiga.cpp: BOOT step line, ms since main()
+#define HL(x) do { BootStep(x); hlog(x); } while (0)
 #else
 #define HL(x) do {} while (0)
 #endif
@@ -186,6 +187,11 @@ bool InitAll(const char *vmdir)
 	XPRAM[0x7a] = i16 >> 8;
 	XPRAM[0x7b] = i16 & 0xff;
 
+#if defined(AMIGA) || defined(__amigaos__)
+	// Time zone from the Amiga's settings (xpram_amiga.cpp)
+	XPRAMFromHost();
+#endif
+
 	// Turn off the ROM's wait for a SCSI startup disk (boot_wait.h; the ROM
 	// patch does the same). The loaded value is logged after PatchROM().
 	uint8 loaded_wait_flags = XPRAM[BW_XPRAM_FLAGS];
@@ -290,49 +296,58 @@ void ExitAll(void)
 #endif
 
 	// Save XPRAM
+	HL("QUIT step: ExitAll");
 	log_xpram_startup("QUIT", XPRAM[BW_XPRAM_FLAGS]);
+	HL("QUIT step: XPRAMExit (saves XPRAM)");
 	XPRAMExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after XPRAM\n");
 #endif
 
 	// Exit video
+	HL("QUIT step: VideoExit (window/screen closes)");
 	VideoExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after Video\n");
 #endif
 
 	// Exit audio
+	HL("QUIT step: AudioExit");
 	AudioExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after Audio\n");
 #endif
 
 	// Exit ADB
+	HL("QUIT step: ADBExit");
 	ADBExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after ADB\n");
 #endif
 
 	// Exit clipboard
+	HL("QUIT step: ClipExit (clipboard process)");
 	ClipExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after Clip\n");
 #endif
 
 	// Exit Time Manager
+	HL("QUIT step: TimerExit");
 	TimerExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after Timer\n");
 #endif
 
 	// Exit serial ports
+	HL("QUIT step: SerialExit");
 	SerialExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after Serial\n");
 #endif
 
 	// Exit network
+	HL("QUIT step: EtherExit");
 	EtherExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after Ether\n");
@@ -340,6 +355,7 @@ void ExitAll(void)
 
 #if SUPPORTS_EXTFS
 	// Exit external file system
+	HL("QUIT step: ExtFSExit");
 	ExtFSExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after ExtFS\n");
@@ -347,18 +363,22 @@ void ExitAll(void)
 #endif
 
 	// Exit drivers
+	HL("QUIT step: SCSIExit");
 	SCSIExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after SCSI\n");
 #endif
+	HL("QUIT step: CDROMExit");
 	CDROMExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after CDROM\n");
 #endif
+	HL("QUIT step: DiskExit");
 	DiskExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after Disk\n");
 #endif
+	HL("QUIT step: SonyExit");
 	SonyExit();
 #if defined(AMITOSH_VIDLOG) || defined(AMITOSH_QUITLOG)
 	kvlog("EXIT after Sony\n");

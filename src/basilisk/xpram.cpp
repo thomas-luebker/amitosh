@@ -32,6 +32,11 @@
 // Extended parameter RAM
 uint8 XPRAM[XPRAM_SIZE];
 
+// Set once XPRAMInit has loaded the settings file. A start that quits before that (a second
+// Amitosh handing over a double-clicked image or refusing to start, a start-up error) must not
+// save its empty XPRAM over the PRAM of the Mac that is running or was saved last.
+static bool xpram_loaded = false;
+
 
 /*
  *  Initialize XPRAM
@@ -44,6 +49,7 @@ void XPRAMInit(const char *vmdir)
 
 	// Load XPRAM from settings file
 	LoadXPRAM(vmdir);
+	xpram_loaded = true;
 }
 
 
@@ -53,6 +59,7 @@ void XPRAMInit(const char *vmdir)
 
 void XPRAMExit(void)
 {
-	// Save XPRAM to settings file
-	SaveXPRAM();
+	// Save XPRAM to settings file (only what was loaded and used, see xpram_loaded)
+	if (xpram_loaded)
+		SaveXPRAM();
 }

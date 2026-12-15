@@ -15,11 +15,11 @@ below are served by Amitosh itself.
 
 ## Remote control verbs
 
-`rstatus`, `diag`, `shot`, `move`, `click`, `drag`, `button`, `key`, `keydown`, `keyup`, `text`, `ui`, `uiclick`,
+`rstatus`, `diag`, `report`, `shot`, `move`, `click`, `drag`, `button`, `key`, `keydown`, `keyup`, `text`, `ui`, `uiclick`,
 `menu`, `quitemu`, and with AmitoshAgent `sysinfo`, `ps`, `launch`, `quitapp`, `front`, `volumes`, `ls`, `mkdir`,
 `delete`, `copy`, `type`, `get`, `put`. Protocol, prefs and error codes: docs/MACAGENT.md "Remote control". With
 `--json` every reply has `ok`, `status`, `code`, `detail`, `lines`, `fields` (and `rows`, `ui` or `files` where it
-fits); exit 4 on any timeout. Needs the pref `remote true` for everything but `rstatus` and `diag`.
+fits); exit 4 on any timeout. Needs the pref `remote true` for everything but `rstatus`, `diag` and `report`.
 
 Status (2026-12-07): the protocol has run on the Amigo guest (Mac OS 7.5.5) for status, diag, shot, click, key, ui, ps,
 ls, put, get, launch, quitapp and delete. `drag`, `text`, `menu`, `uiclick`, Mac OS 8.x and the remaining verbs are not

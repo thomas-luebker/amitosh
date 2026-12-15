@@ -36,6 +36,25 @@ static inline int ahi_pref_parse(const char *str, unsigned long *id)
 	return 1;
 }
 
+/* AHI drivers whose hardware Amitosh checks itself before AHI_AllocAudio. AHI has no
+   "hardware present" attribute: a driver whose LibInit succeeds keeps its modes in the
+   database even when its card is missing, and some then stop the whole machine at
+   AHI_AllocAudio. Seen: zz9000ax.audio on a ZZ9000 without the AX module raises a
+   recovery alert ("ZZ9000AX not detected") that blocks the Amiga until it is clicked
+   away. AHI_HW_ANY = nothing known to check. `driver` is AHIDB_Driver (the AUDN name
+   of the mode file, e.g. "zz9000ax"); case does not matter */
+enum { AHI_HW_ANY = 0, AHI_HW_ZZ9000AX };
+
+static inline int ahi_driver_hardware(const char *driver)
+{
+	const char *want = "zz9000ax";
+	if (!driver)
+		return AHI_HW_ANY;
+	while (*want && (*driver | 0x20) == *want)
+		driver++, want++;
+	return *want == 0 && *driver == 0 ? AHI_HW_ZZ9000AX : AHI_HW_ANY;
+}
+
 /* The pref value for a mode: "ahi" for the default, else "ahi/<8 hex digits>" */
 static inline void ahi_pref_value(unsigned long id, char *out, int outlen)
 {

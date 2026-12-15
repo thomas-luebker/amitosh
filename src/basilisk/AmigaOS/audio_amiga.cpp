@@ -78,6 +78,10 @@ extern "C" void vlog(const char *, ...);
 #include "user_strings.h"
 #include "audio.h"
 #include "audio_defs.h"
+#include "../../amiga/gui/notes.h"
+
+// ahipick.c: NULL = the AHI mode can be used, else why not (needs no AHI_AllocAudio)
+extern "C" const char *ahi_mode_problem(unsigned long id);
 
 #define DEBUG 0
 #include "debug.h"
@@ -152,6 +156,8 @@ static long paula_buf_size;						// Size of each buffer in bytes
 static volatile bool paula_active = false;		// Softint may resubmit requests
 static volatile int paula_outstanding = 0;		// Requests currently owned by audio.device
 static bool paula_done[2][2];					// [buffer][channel] completed, waiting for its partner
+static volatile bool paula_inflight[2][2];		// [channel][buffer] owned by audio.device (sent, not yet replied)
+static bool audio_quitting = false;				// AudioExit runs: log to the disk log (DOS is safe there)
 static UWORD paula_period = 200;
 static int paula_decimate = 1;					// Mac frames per Paula frame
 static int paula_volume = 256;
@@ -161,6 +167,16 @@ static volatile int soft_volume = 256;
 
 
 extern volatile ULONG audio_dbg_state;
+
+extern "C" void hlog(const char *, ...);
+extern "C" void mlog(const char *, ...);		// the same log, from the Mac's context (queued)
+
+// What the tester log says about a running stream ("AUDIO" lines): without
+// them "no sound" cannot be told apart: no stream, silence from the Mac,
+// volume 0, mute, or a back-end that does not take the blocks
+static ULONG au_blocks, au_data_blocks, au_peak, au_muted, au_log_ticks, au_streams;
+static void audio_log_state(const char *what);
+static volatile ULONG au_hook_calls, au_int_calls, au_int_skipped, au_total_blocks, au_total_peak;
 
 // Prototypes
 static __saveds __attribute__((regparm(3))) ULONG audio_callback(struct Hook *hook /*a0*/, struct AHISoundMessage *msg /*a1*/, struct AHIAudioCtrl *ahi_ctrl /*a2*/);
@@ -388,11 +404,59 @@ static void ahi_exit(void)
 	ahi_close_device();
 }
 
+// The configured AHI mode cannot be used: say why in the log every time, and once
+// (ENVARC:Amitosh_notes) in a requester, since the settings name a sound card that
+// does not play. The caller falls back to Paula.
+static void ahi_mode_refused(ULONG id, const char *problem)
+{
+	static char why[200], text[400];
+	char key[NOTE_KEY_MAX];
+
+	strncpy(why, problem, sizeof(why) - 1);
+	why[sizeof(why) - 1] = 0;
+	SLOG("AHI mode %08lx cannot be used: %s. Paula plays the sound.\n", (unsigned long)id, why);
+	hlog("INIT audio: AHI mode %08lx refused (%s), using Paula", (unsigned long)id, why);
+	snprintf(key, sizeof(key), "ahi-mode-%08lx", (unsigned long)id);
+	if (note_seen(key))
+		return;
+	note_mark(key);
+	if (id == AHI_DEFAULT_ID)
+		snprintf(text, sizeof(text), "The sound is set to AHI with the default mode of the AHI "
+			"preferences, but %s.\n\nThe Mac plays its sound through Paula instead. Choose a "
+			"mode with \"Choose audio mode...\" in the Amitosh settings, or set the AHI "
+			"preferences. This note is shown once.", why);
+	else
+		snprintf(text, sizeof(text), "The sound is set to AHI mode %08lx, but %s.\n\nThe Mac "
+			"plays its sound through Paula instead. Choose another mode with \"Choose audio "
+			"mode...\" in the Amitosh settings, or Paula. This note is shown once.",
+			(unsigned long)id, why);
+	WarningAlert(text);
+}
+
 static bool ahi_init(ULONG id)
 {
 	supports_volume_changes = false;
 	if (!ahi_open_device()) {
 		SLOG("ahi.device could not be opened (is AHI installed?)\n");
+		return false;
+	}
+
+	// Check the mode before AHI_AllocAudio: allocating a mode whose card is missing
+	// loads its driver, and one (zz9000ax.audio without the AX module) stopped the
+	// whole Amiga in a recovery alert for minutes (docs/BACKLOG.md, A4000 test).
+	const char *problem = ahi_mode_problem(id);
+	if (problem && id == AHI_DEFAULT_ID) {
+		// No usable default mode: ask AHI for the best 16 bit stereo mode instead
+		ULONG best = AHI_BestAudioID(AHIDB_Bits, 16, AHIDB_Stereo, TRUE, AHIDB_Realtime, TRUE, TAG_END);
+		if (best != AHI_INVALID_ID && !ahi_mode_problem(best)) {
+			SLOG("AHI default mode not usable (%s), using AHI's best mode %08lx\n", problem, (unsigned long)best);
+			hlog("INIT audio: AHI default mode not usable, best mode %08lx", (unsigned long)best);
+			id = best;
+			problem = NULL;
+		}
+	}
+	if (problem) {
+		ahi_mode_refused(id, problem);
 		return false;
 	}
 
@@ -407,6 +471,8 @@ static bool ahi_init(ULONG id)
 		if (attempt == 1) {
 			if (id == AHI_DEFAULT_ID)
 				break;
+			if (ahi_mode_problem(AHI_DEFAULT_ID))
+				break;		// the default mode would not do better (or could stop the machine)
 			SLOG("AHI mode %08lx is not available, trying the AHI default mode\n", (long)id);
 			ahi_id = AHI_DEFAULT_ID;
 		}
@@ -465,6 +531,7 @@ static bool ahi_start(void)
 	ULONG err = AHI_ControlAudio(ahi_ctrl, AHIC_Play, TRUE, TAG_END);
 	if (err != AHIE_OK) {
 		SLOG("AHI could not start playing (error %ld)\n", (long)err);
+		mlog("WARNING AUDIO AHI could not start playing (error %ld), trying Paula", (long)err);
 		return false;
 	}
 	return true;
@@ -503,6 +570,7 @@ static void fall_back_to_paula(void)
 
 static __saveds __attribute__((regparm(3))) ULONG audio_callback(struct Hook *hook /*a0*/, struct AHISoundMessage *msg /*a1*/, struct AHIAudioCtrl *ahi_ctrl /*a2*/)
 {
+	au_hook_calls++;
 	play_buf ^= 1;
 
 	if (ring_ready() != 0) {
@@ -581,6 +649,7 @@ static void paula_submit(int b)
 		io->ioa_Volume = 64;
 		io->ioa_Cycles = 1;
 		paula_outstanding++;
+		paula_inflight[c][b] = true;
 		BeginIO((struct IORequest *)io);
 	}
 }
@@ -603,8 +672,10 @@ static void paula_softint(void)
 		}
 		for (int c = 0; c < 2; c++)
 			for (int b = 0; b < 2; b++)
-				if (paula_io[c][b] == io)
+				if (paula_io[c][b] == io) {
 					paula_done[b][c] = true;
+					paula_inflight[c][b] = false;
+				}
 	}
 
 	if (!paula_active)
@@ -626,16 +697,50 @@ static void paula_softint(void)
 static void paula_cleanup(void)
 {
 	ALOG("AUDIO paula_cleanup, outstanding %ld\n", (long)paula_outstanding);
+	paula_active = false;
+
+	// A request audio.device still owns must not be freed (the device writes
+	// into it when it replies, Paula DMA may still read its buffer), and its
+	// reply must not reach paula_port, which goes away with the program.
+	// Hand those to a port that ignores messages and leave both allocated.
+	int stuck = 0;
+	struct MsgPort *sink = NULL;
+	Disable();
+	for (int c = 0; c < 2; c++)
+		for (int b = 0; b < 2; b++)
+			if (paula_io[c][b] && paula_inflight[c][b])
+				stuck++;
+	if (stuck) {
+		sink = (struct MsgPort *)AllocMem(sizeof(struct MsgPort), MEMF_PUBLIC | MEMF_CLEAR);
+		if (sink) {
+			sink->mp_Node.ln_Type = NT_MSGPORT;
+			sink->mp_Flags = PA_IGNORE;
+			NewList(&sink->mp_MsgList);
+			for (int c = 0; c < 2; c++)
+				for (int b = 0; b < 2; b++)
+					if (paula_io[c][b] && paula_inflight[c][b])
+						paula_io[c][b]->ioa_Request.io_Message.mn_ReplyPort = sink;
+		}
+	}
+	Enable();
+	if (audio_quitting)
+		hlog("QUIT audio: Paula cleanup, %ld request(s) still with audio.device%s", (long)stuck,
+			stuck ? (sink ? ": kept, replies go to a leaked port" : ": kept, no memory for a port") : "");
+
 	for (int c = 0; c < 2; c++)
 		for (int b = 0; b < 2; b++) {
-			if (paula_io[c][b])
+			bool keep = paula_io[c][b] && paula_inflight[c][b];
+			if (paula_io[c][b] && !keep)
 				FreeMem(paula_io[c][b], sizeof(struct IOAudio));
 			paula_io[c][b] = NULL;
-			if (paula_buf[c][b])
+			if (paula_buf[c][b] && !keep)
 				FreeMem(paula_buf[c][b], paula_buf_size);
 			paula_buf[c][b] = NULL;
+			paula_inflight[c][b] = false;
 		}
 	ALOG("AUDIO closing device\n");
+	if (audio_quitting)
+		hlog("QUIT audio: closing audio.device");
 	if (paula_dev_open) {
 		CloseDevice((struct IORequest *)paula_ctl);	// also frees the channels
 		paula_dev_open = false;
@@ -647,6 +752,8 @@ static void paula_cleanup(void)
 		DeleteMsgPort(paula_ctl_port);
 	paula_ctl_port = NULL;
 	ALOG("AUDIO cleanup done\n");
+	if (audio_quitting)
+		hlog("QUIT audio: done");
 }
 
 static bool paula_init(void)
@@ -718,6 +825,7 @@ static void paula_start(void)
 	apply_sample_rate();
 	update_volume();
 	memset(paula_done, 0, sizeof(paula_done));
+	memset((void *)paula_inflight, 0, sizeof(paula_inflight));
 	paula_outstanding = 0;
 
 	// Start both channels together: queue everything while stopped
@@ -730,6 +838,15 @@ static void paula_start(void)
 	marked_DoIO((struct IORequest *)paula_ctl);
 }
 
+static int paula_count_inflight(void)
+{
+	int n = 0;
+	for (int c = 0; c < 2; c++)
+		for (int b = 0; b < 2; b++)
+			n += paula_inflight[c][b] ? 1 : 0;
+	return n;
+}
+
 static void paula_stop(void)
 {
 	if (backend != BACKEND_PAULA || !paula_active)
@@ -737,18 +854,26 @@ static void paula_stop(void)
 
 	ALOG("AUDIO paula_stop outstanding %ld\n", (long)paula_outstanding);
 	paula_active = false;			// The softint stops resubmitting
+	int before = paula_count_inflight();
 
-	// Abort everything that is still queued and wait for the replies, which
-	// the softint counts (WaitIO() cannot be used on a PA_SOFTINT port)
+	// Abort what audio.device still owns and wait for the replies, which the
+	// softint collects (WaitIO() cannot be used on a PA_SOFTINT port). Only
+	// requests in flight are aborted: the others were replied already.
 	for (int c = 0; c < 2; c++)
 		for (int b = 0; b < 2; b++)
-			AbortIO((struct IORequest *)paula_io[c][b]);
-	for (int i = 0; i < 100 && paula_outstanding > 0; i++)
+			if (paula_inflight[c][b])
+				AbortIO((struct IORequest *)paula_io[c][b]);
+	int ticks = 0;
+	while (ticks < 150 && paula_count_inflight() > 0) {
 		Delay(1);
+		ticks++;
+	}
 
 	ALOG("AUDIO paula_stop done, outstanding %ld\n", (long)paula_outstanding);
-	// Anything left is stuck inside the device; give up the channels anyway
-	// (CloseDevice() in paula_cleanup() frees them)
+	if (audio_quitting)
+		hlog("QUIT audio: Paula stopped, %ld of 4 requests were with audio.device, %ld left after %ld ticks (outstanding %ld)",
+			(long)before, (long)paula_count_inflight(), (long)ticks, (long)paula_outstanding);
+	// Anything left is stuck inside the device: paula_cleanup() keeps it
 }
 
 
@@ -812,6 +937,10 @@ void AudioInit(void)
 		return;
 	}
 	audio_dbg_state = backend == BACKEND_AHI ? 2 : 1;
+	if (backend == BACKEND_PAULA)
+		hlog("INIT audio: Paula, audio.device channels %lx", (long)(ULONG)paula_ctl->ioa_Request.io_Unit);
+	else
+		hlog("INIT audio: AHI, mode %08lx", (long)ahi_id);
 
 	D(bug("AudioInit: back-end %s\n", backend == BACKEND_AHI ? "AHI" : "Paula"));
 	update_volume();
@@ -826,6 +955,9 @@ void AudioInit(void)
 void AudioExit(void)
 {
 	ALOG("AUDIO AudioExit\n");
+	audio_quitting = true;
+	hlog("QUIT audio: back-end %s, stream %s", backend == BACKEND_AHI ? "AHI" : backend == BACKEND_PAULA ? "Paula" : "none",
+		streaming ? "running" : "stopped");
 	audio_exit_stream();
 	audio_open = false;
 
@@ -836,6 +968,61 @@ void AudioExit(void)
 	backend = BACKEND_NONE;
 
 	free_ring();
+}
+
+
+/*
+ *  Called at every Mac 60 Hz interrupt (emulation task). AHI on the A4000
+ *  (AmiGUS) stopped calling the sound hook after about 80 minutes of playing,
+ *  for a reason not found: no hook, no request for data, silence until the
+ *  stream was closed. If the hook stays away for 2 s while the Mac has
+ *  sources, playing is started again.
+ */
+
+static int audio_in_dispatch = 0;	// Mac code runs for the component dispatcher
+
+void AudioWatchdog(void)
+{
+	static ULONG last_calls = 0, stale = 0, restarts = 0;
+	if (!audio_open || !streaming || backend != BACKEND_AHI || AudioStatus.num_sources == 0 || audio_in_dispatch) {
+		stale = 0;
+		return;
+	}
+	const ULONG calls = au_hook_calls;
+	if (calls != last_calls) {
+		last_calls = calls;
+		stale = 0;
+		return;
+	}
+	if (++stale < 120)
+		return;
+	stale = 0;
+	restarts++;
+	mlog("WARNING AUDIO AHI has not asked for data for 2 s (hook calls %lu, produced %lu, played %lu): "
+		"starting it again (%lu. time)", (ULONG)calls, (ULONG)ring_wr, (ULONG)ring_rd, (ULONG)restarts);
+	ahi_stop();
+	ring_wr = ring_rd = 0;
+	if (!ahi_start())
+		fall_back_to_paula();
+}
+
+
+/*
+ *  Run Mac code for the component dispatcher (audio.cpp) at the interrupt
+ *  level of the Mac code that called the component, not at the level 7 every
+ *  EmulOp runs at. While it runs, AudioInterrupt() leaves the mixer alone.
+ */
+
+extern uint16 EmulatedSR, EmulOpCallerSR;	// main_amiga.cpp
+
+void AudioExecute68k(uint32 addr, M68kRegisters *r)
+{
+	const uint16 sr = EmulatedSR;
+	EmulatedSR = (sr & ~0x0700) | (EmulOpCallerSR & 0x0700);
+	audio_in_dispatch++;
+	Execute68k(addr, r);
+	audio_in_dispatch--;
+	EmulatedSR = sr;
 }
 
 
@@ -857,6 +1044,10 @@ void audio_enter_stream()
 			fall_back_to_paula();
 	} else if (backend == BACKEND_PAULA)
 		paula_start();
+	au_blocks = au_data_blocks = au_peak = au_muted = 0;
+	au_log_ticks = ReadMacInt32(0x16a);
+	au_streams++;
+	audio_log_state("stream opened");
 }
 
 
@@ -869,6 +1060,8 @@ void audio_exit_stream()
 	if (!audio_open || !streaming)
 		return;
 
+	if (!audio_quitting)
+		audio_log_state("stream closed");
 	streaming = false;
 	if (backend == BACKEND_AHI)
 		ahi_stop();
@@ -917,9 +1110,12 @@ static void convert_block(int16 *dst, const uint8 *src, int frames, int channels
 void AudioInterrupt(void)
 {
 	D1(bug("AudioInterrupt\n"));
+	au_int_calls++;
 
-	if (!audio_open || !streaming || AudioStatus.mixer == 0 || AudioStatus.num_sources == 0)
+	if (!audio_open || !streaming || AudioStatus.mixer == 0 || AudioStatus.num_sources == 0 || audio_in_dispatch) {
+		au_int_skipped++;
 		return;
+	}
 
 	// Fill the ring up to READY_TARGET blocks (at most two per call, so one
 	// call does not hold the emulation up for too long)
@@ -974,11 +1170,63 @@ void AudioInterrupt(void)
 		if (frames < audio_frames_per_block)
 			memset(dst + frames * 2, 0, (audio_frames_per_block - frames) * 4);
 
+		// Statistics for the log: loudest sample of what goes to the back-end
+		au_blocks++;
+		au_total_blocks++;
+		if (mute)
+			au_muted++;
+		if (frames > 0) {
+			au_data_blocks++;
+			const int16 *q = dst;
+			ULONG pk = au_peak;
+			for (int i = 0; i < frames * 2; i += 8) {	// every fourth frame is enough
+				LONG v = q[i];
+				if (v < 0)
+					v = -v;
+				if ((ULONG)v > pk)
+					pk = v;
+			}
+			au_peak = pk;
+			if (pk > au_total_peak)
+				au_total_peak = pk;
+		}
+
 		// Publish the block to the consumer
 		ring_wr++;
 	}
 
 	D1(bug("AudioInterrupt done\n"));
+
+	// Every 10 s while the Mac delivers blocks
+	if (ReadMacInt32(0x16a) - au_log_ticks >= 600) {
+		au_log_ticks = ReadMacInt32(0x16a);
+		audio_log_state("playing");
+		au_blocks = au_data_blocks = au_peak = au_muted = 0;
+	}
+}
+
+// One line for the remote STATUS reply (hostctl_amiga.cpp): readable from
+// outside while the Mac runs, also when the Mac's own log lines stop
+extern "C" void audio_status_line(char *out)
+{
+	sprintf(out, "audio=%s stream %ld sources %ld mixer %lx rate %ld produced %lu played %lu underruns %lu "
+		"ahi_hook_calls %lu audio_irqs %lu skipped %lu in_dispatch %ld blocks %lu loudest %lu\n",
+		backend == BACKEND_AHI ? "AHI" : backend == BACKEND_PAULA ? "Paula" : "none", (long)streaming,
+		(long)AudioStatus.num_sources, (ULONG)AudioStatus.mixer, (long)sample_rate_hz(), (ULONG)ring_wr, (ULONG)ring_rd,
+		(ULONG)underruns, (ULONG)au_hook_calls, (ULONG)au_int_calls, (ULONG)au_int_skipped, (long)audio_in_dispatch,
+		(ULONG)au_total_blocks, (ULONG)au_total_peak);
+}
+
+static void audio_log_state(const char *what)
+{
+	mlog("AUDIO %s (%lu): %s, %ld Hz %ld bit %ld ch, sources %ld; Mac blocks %lu (data %lu, "
+		"muted %lu, loudest %lu of 32767), played %lu, underruns %lu; volume main %lu speaker %lu of 256, "
+		"mute %ld %ld; %s volume %lu",
+		what, (ULONG)au_streams, backend == BACKEND_AHI ? "AHI" : backend == BACKEND_PAULA ? "Paula" : "no back-end",
+		(long)sample_rate_hz(), (long)AudioStatus.sample_size, (long)AudioStatus.channels, (long)AudioStatus.num_sources,
+		(ULONG)au_blocks, (ULONG)au_data_blocks, (ULONG)au_muted, (ULONG)au_peak, (ULONG)ring_rd, (ULONG)underruns,
+		(ULONG)main_volume, (ULONG)speaker_volume, (long)main_mute, (long)speaker_mute,
+		(backend == BACKEND_AHI && supports_volume_changes) ? "AHI hardware" : "software", (ULONG)soft_volume);
 }
 
 

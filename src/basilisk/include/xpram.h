@@ -37,4 +37,7 @@ extern void LoadXPRAM(const char *vmdir);
 extern void SaveXPRAM(void);
 extern void ZapPRAM(void);
 
+// Host settings the Mac keeps in PRAM (Amitosh: the time zone), at every start
+extern void XPRAMFromHost(void);
+
 #endif

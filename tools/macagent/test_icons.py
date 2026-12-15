@@ -46,7 +46,9 @@ class IconTest(unittest.TestCase):
             self.assertEqual(self.body(t, 128), self.icons[t.decode("latin-1")], t)
 
     def test_signature_resource(self):
-        self.assertEqual(self.body(b"AMAG", 0), bytes([19]) + b"Amitosh Control 0.1")
+        import build
+        text = b"Amitosh Control " + build.VERSION
+        self.assertEqual(self.body(b"AMAG", 0), bytes([len(text)]) + text)
 
     def test_bndl(self):
         b = self.body(b"BNDL", 128)

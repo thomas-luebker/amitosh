@@ -936,6 +936,12 @@ btn_enabled:				; d0.w = id -> d0.l = 1 when enabled
 	moveq	#1,d0
 	cmp.w	#7,d1			; Refresh (Info, Agent)
 	beq	.x
+	cmp.w	#14,d1			; Send report: needs the host
+	bne.s	.n14
+	tst.l	V_HOST(a5)
+	bne	.x
+	bra	.no
+.n14
 	cmp.w	#0,d1			; Run benchmark
 	bne.s	.n0
 	tst.w	V_RUNNING(a5)
@@ -2204,7 +2210,7 @@ ptable:
 	PHASE	n_memset,run_memset,1,-1,1
 	PHASE	n_read,run_read,1,-1,1
 	PHASE	n_rect,run_rect,256,40000,4
-	PHASE	n_copybits,run_copybits,64,65536,4
+	PHASE	n_copybits,run_copybits,64,32768,4
 	PHASE	n_scroll,run_scroll,64,120000,4
 	PHASE	n_text,run_text,1024,0,4
 	PHASE	n_fwrite,run_fwrite,1,4194304,24
@@ -2435,10 +2441,10 @@ run_rect:				; one rep = PaintRect + FillRect of 200x200
 	bne.s	.l
 	rts
 
-run_copybits:				; one rep = one 256x256 CopyBits
-	move.l	d0,d7
-	SETR	V_R1,40,20,296,276
-	SETR	V_R2,40,300,296,556
+run_copybits:				; one rep = one 256x128 CopyBits
+	move.l	d0,d7			; both rects inside the 560x400 window: until
+	SETR	V_R1,40,20,296,148	; 0.2.4 the destination was (40,300)-(296,556),
+	SETR	V_R2,40,150,296,278	; clipped away, and only the call was timed
 	pea	V_R1(a5)
 	pea	-28(a5)
 	dc.w	_FillRect
@@ -2757,6 +2763,8 @@ get_event:
 	beq	do_exit
 	cmp.b	#'r',d0
 	beq.s	.ret
+	cmp.b	#'s',d0
+	beq	send_report
 	moveq	#0,d1
 	cmp.b	#'i',d0
 	beq.s	.sel
@@ -2864,6 +2872,8 @@ btn_action:				; d0 = button id (see the button tables)
 	beq	refresh_tab
 	cmp.w	#8,d0
 	beq	ping_host
+	cmp.w	#14,d0
+	beq	send_report
 	cmp.w	#9,d0
 	bge	setup_button
 	tst.l	V_MNT(a5)
@@ -2920,6 +2930,16 @@ refresh_tab:				; Refresh on Info / Agent: ask the host again, repaint
 	bsr	fetch_paths
 .d	bsr	remote_query
 	bra	redraw_content
+
+send_report:				; Send report (Info tab, key s): the Amiga side packs logs, prefs and
+	tst.l	V_HOST(a5)		; machine info into SYS:Amitosh-Report.lha (host function 21) and
+	beq.s	.x			; tells where it is in a requester on the Amiga side
+	moveq	#21,d0
+	bsr	host_call
+	move.l	V_WIN(a5),-(sp)
+	pea	s_trep(pc)
+	dc.w	_SetWTitle
+.x	rts
 
 ping_host:				; a line in the Amiga log: shows that the channel works
 	bsr	tmp_start
@@ -3819,7 +3839,7 @@ s_started:	PS	<'Amitosh Control started, host agent: '>
 s_yes:		PS	<'yes'>
 s_no:		PS	<'no'>
 s_kb:		PS	<' KB'>
-s_hint:		PS	<'Keys: i b m a = tabs, r = run / refresh, q = quit'>
+s_hint:		PS	<'Keys: i b m a = tabs, r = run / refresh, s = send report, q = quit'>
 s_cmdin:	PS	<'CMD '>
 s_ping:		PS	<'PING from Amitosh Control, tick '>
 s_mring:	PS	<'MOUNT: '>
@@ -3829,6 +3849,8 @@ s_hclock:	PS	<'host microsecond clock'>
 s_brun:		PS	<'Run benchmark'>
 s_brefresh:	PS	<'Refresh'>
 s_bping:	PS	<'Ping host'>
+s_breport:	PS	<'Send report'>
+s_trep:		PS	<'Report: being written to SYS:Amitosh-Report.lha (see the Amiga)'>
 s_binstc:	PS	<'Install Control'>
 s_bremc:	PS	<'Remove Control'>
 s_binsta:	PS	<'Install Agent'>
@@ -3962,6 +3984,7 @@ btntabs:	dc.w	bt_info-btntabs,bt_bench-btntabs,bt_mount-btntabs,bt_agent-btntabs
 bt_info:	BTN	-34,10,-12,90,s_brefresh,7,0
 		BTN	-34,98,-12,218,s_binstc,9,0
 		BTN	-34,226,-12,346,s_bremc,10,0
+		BTN	-34,354,-12,454,s_breport,14,0
 		dc.w	0
 bt_bench:	BTN	-34,12,-12,142,s_brun,0,1
 		dc.w	0

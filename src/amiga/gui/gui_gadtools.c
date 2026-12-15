@@ -24,6 +24,7 @@
 #include "textwrap.h"
 #include "precheck.h"
 #include "picklist.h"
+#include "../report.h"
 
 enum {
 	G_ROM, G_FLOPPY, G_SHARED,									/* string fields */
@@ -31,15 +32,17 @@ enum {
 	G_VERDICT = G_PICK + 3, G_ETHER, G_MEMORY, G_DISPLAY, G_SIZE, G_SOUND,
 	G_DISKS, G_ADD, G_NEW, G_REMOVE, G_UP,
 	G_ASSIST, G_START, G_SAVE, G_QUIT,
-	G_CFG, G_CFGNEW, G_CFGDUP, G_CFGDEL, G_AGENT, G_USESHARED, G_ALLDRIVES, G_AHI, G_AHITEXT, G_DSIZE, G_DCOL, G_DPICK, G_DTEXT, G_PAGE, G_MODESW, G_IDLE, G_REMOTE, G_CLIP, G_DROP, G_COUNT
+	G_CFG, G_CFGNEW, G_CFGDUP, G_CFGDEL, G_AGENT, G_USESHARED, G_ALLDRIVES, G_AHI, G_AHITEXT, G_DSIZE, G_DCOL, G_DPICK, G_DTEXT, G_PAGE, G_MODESW, G_IDLE, G_REMOTE, G_CLIP, G_DROP, G_WHEEL, G_SCALE, G_REPORT, G_COUNT
 };
 #define FIELDS 3
 #define DISK_ROWS 5
-enum { M_ABOUT = 1, M_QUIT, M_SAVE };
+enum { M_ABOUT = 1, M_QUIT, M_SAVE, M_REPORT };
 
 static struct NewMenu menus[] = {
 	{ NM_TITLE, (STRPTR)"Project", 0, 0, 0, 0 },
 	{ NM_ITEM, (STRPTR)"About...", (STRPTR)"?", 0, 0, (APTR)M_ABOUT },
+	{ NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
+	{ NM_ITEM, (STRPTR)"Send report...", (STRPTR)"R", 0, 0, (APTR)M_REPORT },
 	{ NM_ITEM, NM_BARLABEL, 0, 0, 0, 0 },
 	{ NM_ITEM, (STRPTR)"Quit", (STRPTR)"Q", 0, 0, (APTR)M_QUIT },
 	{ NM_TITLE, (STRPTR)"Settings", 0, 0, 0, 0 },
@@ -129,7 +132,7 @@ static void say(const char *text)
 {
 	struct EasyStruct es = { sizeof(struct EasyStruct), 0, (UBYTE *)"Amitosh", (UBYTE *)"%s", (UBYTE *)"OK" };
 	APTR args[1];
-	char w[1200];
+	static char w[2400];
 	text_wrap(text, w, sizeof(w), 64);
 	args[0] = (APTR)w;
 	EasyRequestArgs(win, &es, NULL, args);
@@ -256,6 +259,8 @@ static void reload(const struct settings *s, int *memory, int *ether, int *sound
 	GTSET(gad[G_REMOTE], GTCB_Checked, s->remote != 0, TAG_END);
 	GTSET(gad[G_CLIP], GTCB_Checked, s->clipboard != 0, TAG_END);
 	GTSET(gad[G_DROP], GTCB_Checked, s->appdrop != 0, TAG_END);
+	GTSET(gad[G_WHEEL], GTCB_Checked, s->wheel != 0, TAG_END);
+	GTSET(gad[G_SCALE], GTCB_Checked, s->scale2x != 0, TAG_END);
 	*sel = 0;
 	refill(s, 0);
 	show_verdict(s->rom);
@@ -396,7 +401,7 @@ rebuild:
 	/* two on one row: a 256 line screen has no room to spare */
 	PLACE(G_MODESW, left, 26, "Mode switching", PLACETEXT_LEFT);
 	gad[G_MODESW] = last = CreateGadget(CHECKBOX_KIND, last, &ng, GTCB_Checked, s->modeswitch != 0, TAG_END);
-	PLACE(G_IDLE, left + 26 + 2 * fw, 26, "Sleep when idle (experimental)", PLACETEXT_RIGHT);
+	PLACE(G_IDLE, left + 26 + 2 * fw, 26, "Sleep when idle", PLACETEXT_RIGHT);
 	gad[G_IDLE] = last = CreateGadget(CHECKBOX_KIND, last, &ng, GTCB_Checked, s->idlewait != 0, TAG_END);
 	y += row + 6;
 
@@ -479,9 +484,17 @@ rebuild:
 	PLACE(G_DROP, left + 26 + 2 * fw, 26, "Drop files on the Mac window", PLACETEXT_RIGHT);
 	gad[G_DROP] = last = CreateGadget(CHECKBOX_KIND, last, &ng, GTCB_Checked, s->appdrop != 0, TAG_END);
 	y += row;
+	PLACE(G_WHEEL, left, 26, "Mouse wheel", PLACETEXT_LEFT);
+	gad[G_WHEEL] = last = CreateGadget(CHECKBOX_KIND, last, &ng, GTCB_Checked, s->wheel != 0, TAG_END);
+	/* on the same row: a 256 line screen has no room to spare */
+	PLACE(G_SCALE, left + 26 + 2 * fw, 26, "Small Mac twice as large", PLACETEXT_RIGHT);
+	gad[G_SCALE] = last = CreateGadget(CHECKBOX_KIND, last, &ng, GTCB_Checked, s->scale2x != 0, TAG_END);
+	y += row;
 	y += 8;
-	PLACE(G_ASSIST, left, width, "_First-boot assistant...", PLACETEXT_IN);
+	PLACE(G_ASSIST, left, (width - fw) / 2, "_First-boot assistant...", PLACETEXT_IN);
 	gad[G_ASSIST] = last = CreateGadget(BUTTON_KIND, last, &ng, GT_Underscore, '_', TAG_END);
+	PLACE(G_REPORT, left + (width - fw) / 2 + fw, width - (width - fw) / 2 - fw, "Send re_port...", PLACETEXT_IN);
+	gad[G_REPORT] = last = CreateGadget(BUTTON_KIND, last, &ng, GT_Underscore, '_', TAG_END);
 	y += row + 4;
 	if (paged) {
 		/* back to the window's own list, under the tallest page */
@@ -559,6 +572,7 @@ rebuild:
 					case 'v': action = G_SAVE; break;
 					case 'q': action = G_QUIT; break;
 					case 'f': action = G_ASSIST; break;
+					case 'p': action = G_REPORT; break;
 					case 'n': action = G_NEW; break;
 					case 'a': action = G_ADD; break;
 					case 'r': action = G_REMOVE; break;
@@ -614,6 +628,10 @@ rebuild:
 					s->clipboard = (g->Flags & GFLG_SELECTED) != 0;
 				else if (action == G_DROP)
 					s->appdrop = (g->Flags & GFLG_SELECTED) != 0;
+				else if (action == G_WHEEL)
+					s->wheel = (g->Flags & GFLG_SELECTED) != 0;
+				else if (action == G_SCALE)
+					s->scale2x = (g->Flags & GFLG_SELECTED) != 0;
 				else if (action == G_CFG) {
 					if (pick_is_list(cfgs.count)) {
 						int k = ask_choice(win, "Configuration", cfgs.labels, cfgs.count, cfg_current(s));
@@ -630,12 +648,13 @@ rebuild:
 					struct MenuItem *mi = ItemAddress(menu, code);
 					switch ((int)GTMENUITEM_USERDATA(mi)) {
 						case M_ABOUT:
-							say("Amitosh 0.2.1\nMacintosh 68k for AmigaOS 3.x\n\n"
+							say("Amitosh 0.2.4\nMacintosh 68k for AmigaOS 3.x\n\n"
 								"Based on Basilisk II and ShapeShifter\n"
 								"by Christian Bauer and others.\nGNU General Public License.");
 							break;
 						case M_QUIT: action = G_QUIT; break;
 						case M_SAVE: action = G_SAVE; break;
+						case M_REPORT: action = G_REPORT; break;
 					}
 					code = mi->NextSelect;
 				}
@@ -643,7 +662,7 @@ rebuild:
 
 			if (action < 0)
 				continue;
-			if (cl == IDCMP_VANILLAKEY && action != G_START && action != G_SAVE && action != G_QUIT &&
+			if (cl == IDCMP_VANILLAKEY && action != G_START && action != G_SAVE && action != G_QUIT && action != G_REPORT &&
 			    !visible(gad[action]))
 				continue;		/* the shortcut of a gadget on another page */
 			if (action == G_DISKS)
@@ -723,7 +742,7 @@ rebuild:
 					break;
 				case G_START: {
 					static struct problem list[MAX_PROBLEMS];
-					static char text[1500];
+					static char text[2048];	/* up to MAX_PROBLEMS texts of PROBLEM_LEN */
 					int n = precheck(s, list, MAX_PROBLEMS);
 					if (precheck_hard_count(list, n)) {
 						precheck_text(list, n, 1, text, sizeof(text));
@@ -732,6 +751,7 @@ rebuild:
 						precheck_text(list, n, 0, text, sizeof(text));
 						if (ask_confirm(win, text, "Start anyway"))
 							result = GUI_START;
+						precheck_confirmed(list, n);	/* the notes shown once were seen */
 					} else
 						result = GUI_START;
 					break;
@@ -765,6 +785,14 @@ rebuild:
 				case G_SAVE:
 					save(s);
 					break;
+				case G_REPORT: {
+					static char msg[1200];
+					SetWindowPointer(win, WA_BusyPointer, TRUE, TAG_END);
+					report_make("the settings window (GadTools)", msg, sizeof(msg));
+					SetWindowPointer(win, TAG_END);
+					say(msg);
+					break;
+				}
 				case G_ASSIST:
 					result = GUI_ASSISTANT;		/* the caller runs it, then opens this window again */
 					break;

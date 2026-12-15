@@ -81,7 +81,7 @@ typedef struct {
 
 typedef struct { int16_t top, left, bottom, right; } hc_rect;
 typedef struct { char title[HC_NAME]; hc_rect r; int visible, active, kind; } hc_window;
-typedef struct { int window; char title[HC_NAME]; hc_rect r; int visible, enabled, value; } hc_control;
+typedef struct { int window; char title[HC_NAME]; hc_rect r; int visible, enabled, value, min, max; } hc_control;
 typedef struct { char title[HC_NAME]; int id, left, enabled, first, count; } hc_menu;
 typedef struct { char text[HC_NAME]; int menu, item, enabled, key, mark; } hc_item;
 

@@ -36,10 +36,23 @@ ULONG prof_now(void);					// E clock; 0 with the profiler off
 void prof_video_frame(ULONG total);
 void prof_video_band(ULONG copy, ULONG convert, ULONG blit);
 void prof_video_busy(ULONG busy);
+// one presenter tick: bands in the frame, looked at, due but left for later,
+// with the busy budget or not, cursor areas that had changed
+void prof_video_sched(ULONG all, ULONG looked, ULONG deferred, int busy, ULONG cursor);
 void prof_disk(int writing, ULONG bytes, ULONG start);
 
 // presenter process, DOS-safe: the window since the last call; with "total" the
 // whole stretch since the last total (the heartbeat that also goes to disk)
 void ProfileHeartbeat(int total);
+
+// Boot timeline (always on, a few log lines): BootMark(0) when main() starts,
+// BootMark(1) as the ROM starts (main task, before the stack swap). BootWatch()
+// from the presenter at each tick: logs every change of the Mac's current
+// application (CurApName) with the time since both marks, and once the Finder
+// is current, what the boot cost (EmulOps, traps).
+void BootMark(int which);
+void BootStep(const char *what);			// main task, DOS-safe: a start-up phase is done
+void BootWatch(void);
+extern "C" volatile ULONG EmulOpCount[256];	// emul_op.cpp counts every EmulOp
 
 #endif

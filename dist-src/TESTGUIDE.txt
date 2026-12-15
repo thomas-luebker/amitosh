@@ -1,7 +1,41 @@
-Amitosh 0.2.1 - TEST GUIDE
+Amitosh 0.2.4 - TEST GUIDE
 ==========================
 
 Install and first start: README.txt.
+
+NEW IN 0.2.4 (run on a real A4000 and A1200, both 68060; see README.txt):
+much faster filling and scrolling on an own 256-colour screen, a window that
+no longer halves the Mac's speed, a fix for random Finder crashes on 68040
+and 68060 ("error type 10"), sound on Mac OS 8.1, no reset at quit with
+Paula sound. Most useful from you: does it start and stay up on YOUR
+machine (PiStorm, Vampire, 68040, other graphics cards)? Start the Mac,
+use it for a while, quit, and send the report (section 4).
+Settings you can set by hand (all in the same file as the others):
+  qdaccel false       card-drawn fills and scrolls off (to compare)
+  refreshidle 4       window refresh: percent of the CPU when nothing moves
+  refreshbusy 50      ... while the picture moves (0 = as before 0.2.4)
+  refreshboot 10      ... while the Mac starts
+  diskcache 1024      read cache for disk images in KB (off by default)
+  privinline true     experimental, off; no gain measured on a 68060
+  directtraps 1       experimental, off
+  flushlines 4096     experimental, off (68040/68060 only)
+
+NEW IN 0.2.3 (tested on emulated Amigas only; see README.txt for the list):
+mouse wheel (section 11), full screen hotkey and "Small Mac twice as large"
+(section 12), double-click a Mac disk image (section 13), umlauts in file
+names on the volume "Amiga" and a forced quit for a hung Mac (section 14).
+Double-clicking an image while Amitosh runs no longer clears the saved PRAM.
+If you have a mouse wheel, please try section 11 first and tell us which
+programs scroll; section 12 on a real RTG card is the next most useful.
+
+NEW IN 0.2.2 (tested on emulated Amigas only; see README.txt for the list):
+quitting asks "Shut down Mac | Quit now | Cancel" (section 10), Send report
+and the automatic freeze report (section 4), Mac OS 8.1 with the Setup
+Assistant keeps running, the 68020 version reaches the desktop on an
+emulated 68020/68030, the Mac takes its time zone and keyboard layout from
+the Amiga, clearer messages for a missing ROM or a disk in use, and "Sleep
+when idle" is on for everyone. Please try sections 4 and 10 first, and if
+you have a 68020 or 68030 machine, just start the Mac and send the log.
 
 NEW IN 0.2.1: the clipboard (text) is shared between the Mac and the Amiga,
 and icons dragged from Workbench onto the Mac window are mounted (disk
@@ -32,9 +66,10 @@ a) If you used an earlier test build: remove any lines you added by hand
    and ENV:Amitosh_prefs (named configuration: ENVARC:Amitosh/<name>.prefs).
 b) Start the Mac as usual. Use it for at least 3 minutes (or run Amitosh
    Control > Benchmark and say so).
-c) Quit with Special > Shut Down. If something went wrong, send
-   SYS:Amitosh-Host.log (before starting Amitosh again). If it freezes: wait
-   30 s, copy RAM:Amitosh-Host.log and send that.
+c) Quit with Special > Shut Down. If something went wrong, make a report
+   (section 4: "Send report") and send SYS:Amitosh-Report.lha. If the Mac
+   freezes: wait 30 s (Amitosh then writes SYS:Amitosh-Freeze.txt by itself),
+   press Ctrl + Left Alt + Left Shift + R for a report, then quit.
 
 2. LOG FILES
    RAM:Amitosh-Host.log    everything; lost at a reset
@@ -70,9 +105,10 @@ c) Quit with Special > Shut Down. If something went wrong, send
                           modeswitch)
    screenswitch  false    the same on an own screen. HANGS our   fails
                           emulator after a size change
-   idlewait      false    EXPERIMENTAL: sleep while the Mac is   emulator
-                          idle (checkbox "Sleep when idle";
-                          try it only after the run above)
+   idlesleep     true     sleep while the Mac is idle (checkbox  emulator
+                          "Sleep when idle"). Was "idlewait",
+                          off; the old line is ignored. Turn
+                          it off only to compare speed
    fastflush     true     shorter way for cache flushes; please  emulator
                           try false too
    frameskip     2        picture refresh every Nth 60th of a    emulator
@@ -81,6 +117,13 @@ c) Quit with Special > Shut Down. If something went wrong, send
                           vector
    directvideo   false    draw into card memory in more cases,   emulator,
                           repaint only what changed              partly
+   refreshidle   4        colour window/screen: percent of the   emulator
+                          CPU spent looking for changes while
+                          nothing happens
+   refreshbusy   50       ... after a click or key, or while     emulator
+                          the picture moves. 0 = compare the
+                          whole picture at every refresh (as
+                          up to 0.2.3; slow on a 68060)
    diskthread    false    disk image access in its own process   emulator
    supervisor    false    DO NOT ENABLE. Mac code in supervisor  7.5.5 only;
                           mode: 8.0 bombs, 7.5.5 boots slower    8.0 bombs
@@ -107,22 +150,55 @@ c) Quit with Special > Shut Down. If something went wrong, send
                           window"; window mode only)
    dropdir       (empty)  drawer for dropped files; empty =      not run
                           Dropped in Amitosh/Shared
+   wheel         true     the mouse wheel scrolls the active     emulator
+                          Mac window (checkbox "Mouse wheel")
+   wheellines    3        lines (arrow clicks) per wheel step,   emulator
+                          1 to 10
+   scale2x       false    a window shows a small Mac size 2x2    emulator
+                          if it fits ("Small Mac twice as large")
+   keylayout     auto     Mac keyboard layout: auto = from the   emulator
+                          Amiga keymap (d = German, gb, f, i,    (d, usa)
+                          e, s, sf, dk, n, ch1, ch2, cdn, usa);
+                          mac = keep what the Mac's Keyboard
+                          control panel says; or a Mac KCHR
+                          number (3 = German, 19 = Swiss German)
 
    A saved "frameskip 6" (an old default) is read as 2.
    Size changes in Monitors work after your first click or key press.
 
 4. WHAT TO SEND
+   SEND REPORT packs the logs, the settings and a description of your Amiga
+   (CPU, Kickstart and Workbench versions, PiStorm/Emu68 or Vampire if found,
+   graphics libraries, memory) into SYS:Amitosh-Report.lha, or into the
+   drawer SYS:Amitosh-Report when no LhA is installed in C:. README.txt in it
+   lists every file. Never in it: the ROM, disk images, the PRAM file.
+   Three ways:
+   - the "Send report..." button (About page of the MUI settings window,
+     bottom of the GadTools one) or Project > Send report... (Amiga-R),
+     best after a crash or freeze, before the Mac is started again;
+   - while the Mac runs: Ctrl + Left Alt + Left Shift + R in the Mac window,
+     or the "Send report" button (key s) on the Info tab of Amitosh Control;
+   - remote: rx amitosh-ctl.rexx REMOTE REPORT.
+   Attach the file to a new issue at
+       https://github.com/thomas-luebker/amitosh/issues
+   with a few lines on what you did. GitHub may refuse .lha: then pack the
+   files as .zip or attach them one by one (they are plain text).
+   FREEZE REPORT: when the Mac makes no progress for 30 s (its clock stops),
+   Amitosh writes SYS:Amitosh-Freeze.txt once and flushes it to the disk, so
+   it survives the reset that usually follows. Send report includes it.
+   Also please tell us:
    - What you did and saw (a photo helps), and how you started (icon or Shell).
    - Amiga model, CPU or accelerator and its software version, RAM, graphics
      card and driver, AmigaOS version, keymap. MiSTer: the core's CPU settings.
    - ROM file name, Mac OS version, disk image size.
    - ENVARC:Amitosh_prefs (and ENVARC:Amitosh/ if you use configurations).
-   - The log files of section 2, and Amitosh/CPU/Amitosh.crash if it exists.
-     Copy them before you restart.
+   - Without Send report: the log files of section 2, SYS:Amitosh-Freeze.txt
+     and Amitosh/CPU/Amitosh.crash if they exist. Copy them before you restart.
 
 5. ALSO WORTH TESTING
    [ ] Colour at 8, 16 and 32 bit (8 bit gray: tell us the ROM)
-   [ ] Mouse and keyboard (German keys: Y/Z, umlauts, @)
+   [ ] Mouse and keyboard (German keys: Y/Z, umlauts, @; the Mac layout
+       follows the Amiga keymap, see keylayout)
    [ ] Sound: Paula (default), then AHI (settings: Sound = AHI, "Choose audio
        mode..."). AHI has never run.
    [ ] Network "Built-in (NAT)": see section 8. A SANA-II card has never run.
@@ -159,15 +235,16 @@ c) Quit with Special > Shut Down. If something went wrong, send
      not yet confirmed. If it still freezes, use "seriala none/0" and
      "serialb none/0" again and tell us.
    - MiSTer BigMig: crash with Guru 80000004, cause unknown.
-   - The Mac uses 100 % CPU when idle (unless "Sleep when idle" is on).
    - Own screen: other programs' requesters can hang the Amiga (seen on the
      emulator). Use a window if that happens.
    - A Workbench too small for a colour window now opens an own screen
      (untested; tell us what you see).
-   - 68020 (and 68030): on an emulated 68020 our build did not reach the Mac
-     desktop. If you have such a machine, please try and send the log.
-   - Mac OS 8.1 with the Setup Assistant in Startup Items: the Mac stops
-     (the Amiga stays up). Move it to "Disabled Startup Items".
+   - 68020 (and 68030): since 0.2.2 the 68020 version reaches the Mac
+     desktop on an emulated 68020 and 68030 (Mac OS 7.5.5). Never run on a
+     real one: please try and send the log.
+   - Mac OS 8.1 with the Setup Assistant in Startup Items: fixed in 0.2.2
+     (AppleTalk over the modem/printer port is refused; the Mac keeps
+     running). If it still stops, move it to "Disabled Startup Items".
    - Mac OS 8 "Shared Library Manager" is handled on a 68060; on a 68040 it is
      untested (if it freezes, remove that extension).
    - Vampire and 68030 or lower: not tested.
@@ -177,8 +254,16 @@ c) Quit with Special > Shut Down. If something went wrong, send
    - Drag and drop works in a window only, not on an own screen.
    - New files in "Dropped" may show in the Finder only after you close and
      reopen its window.
-   - File names written by the Mac into the volume "Amiga" keep Mac
-     characters: an umlaut in a Mac file name looks wrong on the Amiga.
+   - File names: since 0.2.3 umlauts convert both ways. Files a Mac wrote
+     with an older Amitosh show codes like %9A now: rename them once. On
+     other file systems than FFS (PFS3, SFS, CrossDOS) their own name rules
+     apply; not tried.
+   - Settlers II [k] on Mac OS 8.1 still crashes after its start (it runs
+     on 8.0). Investigated in 0.2.3, cause not found.
+   - Seen once on an emulated 68040 in its slower "compatible" CPU mode:
+     the Finder hung (100 % busy) after opening the System Folder about ten
+     times; a Mac heap block had been overwritten. Not seen again in 25
+     more tries. If your Mac hangs like that, please send the report.
 
 8. NETWORK: BROWSE THE WEB FROM THE MAC (built-in NAT, no network card)
    Needs a running TCP/IP stack on the Amiga (Roadshow, AmiTCP, Miami, ...).
@@ -224,3 +309,67 @@ c) Quit with Special > Shut Down. If something went wrong, send
    The log lines start with "CLIP" and "DROP" (RAM:Amitosh-Host.log; the
    DROP lines also in the Agent tab of Amitosh Control). Please send the log
    either way.
+
+10. QUITTING (new in 0.2.2)
+   [ ] Close gadget of the Mac window, or Ctrl + Left Alt + Left Shift + Q:
+       the requester "Shut down Mac | Quit now | Cancel" appears.
+   [ ] "Shut down Mac" with an unsaved document open (type something in
+       SimpleText): the Mac asks whether to save. "Cancel" there: the Mac
+       keeps running; after 20 s Amitosh asks "Keep waiting | Quit now |
+       Back to the Mac". Then the same again with "Don't Save": the Mac
+       shuts down and Amitosh ends.
+   [ ] "Quit now": Amitosh ends at once.
+   [ ] Special > Shut Down and Special > Restart in the Mac.
+   [ ] Start Amitosh again in the same Amiga session, several times.
+   After each quit the Amiga must keep running. If it resets or freezes:
+   SYS:Amitosh-Host.log ends with the last "QUIT step:" line it reached;
+   please send that file (or make a report after the restart: Send report
+   includes it as Amitosh-Host-disk.log / Amitosh-Host-previous.log).
+
+11. MOUSE WHEEL (new in 0.2.3)
+   [ ] In a Finder window with more icons than fit, turn the wheel: the
+       window scrolls three lines per step, the pointer stays put.
+   [ ] The same in SimpleText (a Read Me) and in your favourite programs.
+       Which ones do NOT scroll? (Programs that draw their own scroll bars
+       cannot be reached this way.)
+   [ ] Pointer over a window in the back: the front window scrolls.
+   [ ] Turn the wheel fast, and click while it still scrolls.
+   [ ] Untick "Mouse wheel": nothing scrolls, no stray keys reach the Mac.
+   The log has a line "INIT wheel" and, for the first steps, "WHEEL" lines
+   (which raw key or wheel message came, what was clicked).
+
+12. FULL SCREEN HOTKEY AND TWICE AS LARGE (new in 0.2.3)
+   [ ] Thousands of colours in a window: Ctrl + Left Alt + Left Shift + F.
+       The Mac fills an own screen and keeps running; click, type, move
+       windows. Again: back to the window, where it was.
+   [ ] Many times in a row, also while a program draws. Any hang, flicker
+       or wrong colours? Which RTG card and mode?
+   [ ] Quit hotkey while on the own screen (once = Shut down Mac).
+   [ ] "Small Mac twice as large" with 512x342 or 640x480 on a large
+       Workbench: is the window 2x and fast enough? Clicks hit the spot?
+   The log has "VIDEO full screen", "VIDEO back to a window" and, without a
+   mode of the Mac's size, "the Mac sits in the middle of a ... screen".
+
+13. DOUBLE-CLICK A DISK IMAGE (new in 0.2.3)
+   Set up as in README.txt (icon Amitosh/Icons/def_hfv.info next to the
+   image, default tool = Amitosh).
+   [ ] Amitosh not running: double-click a bootable .hfv. The Mac starts
+       from it at once (no settings window); your usual disks are there too.
+       Next normal start: the usual start disk again.
+   [ ] Amitosh running: double-click another image. It appears on the Mac
+       desktop (read-only); nothing else starts.
+   [ ] A file that is not a Mac image, with that icon: a clear message.
+   The log has "INIT BOOT" lines (in the running Amitosh's log too).
+
+14. FILE NAMES AND A HUNG MAC (new in 0.2.3)
+   [ ] On the Amiga, make a file whose name has umlauts (e.g. in a Shell:
+       echo >"RAM:Gruesse-with-umlauts" x, typed with your umlaut keys).
+       In the Mac volume "Amiga", folder "RAM Disk", the name must read the
+       same. Rename a file there in the Finder to a name with umlauts: the
+       Amiga (List RAM:) shows the same name.
+   [ ] A Mac name with "/" or "TM": the Amiga shows %2F or %AA instead,
+       and the Mac shows the original again.
+   [ ] If the Mac ever hangs (pointer moves, nothing else does): press
+       Ctrl + Left Alt + Left Shift + Q and choose "Quit now". Amitosh must
+       end within about 5 s, the Amiga must keep running. Send the log:
+       "WARNING QUIT ... forcing the quit" says the forced quit was needed.

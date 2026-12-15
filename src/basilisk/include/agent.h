@@ -44,7 +44,8 @@ enum {
 	AGENT_FN_SWITCH     = 19,	// d1 = 0 off, 1 on, 2 ask -> d0 = switch state, -2 = pref remote is off
 	// Not for applications: the host's own Notification Manager response procedure (rom_patches.cpp)
 	// calls it at task time, also with the pref agent off (drag and drop, appdrop_amiga.cpp)
-	AGENT_FN_TASKTIME   = 20	// -> d0 = 0
+	AGENT_FN_TASKTIME   = 20,	// -> d0 = 0
+	AGENT_FN_REPORT     = 21	// Send report: SYS:Amitosh-Report.lha is made in the background -> d0 = 0
 };
 
 #define AGENT_MAGIC   0x414d4954UL	// 'AMIT'

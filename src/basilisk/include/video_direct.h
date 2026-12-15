@@ -82,6 +82,56 @@ static inline int vd_row_diff(const vd_u8 *cur, vd_u8 *old, unsigned n, unsigned
 	return 1;
 }
 
+/* Are n longs the same? Eight at a time with post-increment: amiga-gcc makes
+   "cmpm.l (a0)+,(a1)+; bne" of each, two instructions a long. */
+static inline int vd_same(const vd_u32 *a, const vd_u32 *b, unsigned n)
+{
+	while (n >= 8) {
+		if (*a++ != *b++) return 0;
+		if (*a++ != *b++) return 0;
+		if (*a++ != *b++) return 0;
+		if (*a++ != *b++) return 0;
+		if (*a++ != *b++) return 0;
+		if (*a++ != *b++) return 0;
+		if (*a++ != *b++) return 0;
+		if (*a++ != *b++) return 0;
+		n -= 8;
+	}
+	while (n) {
+		if (*a++ != *b++) return 0;
+		n--;
+	}
+	return 1;
+}
+
+/* Are n bytes the same? Longs first (both pointers equally aligned), then the rest */
+static inline int vd_same_bytes(const vd_u8 *a, const vd_u8 *b, unsigned n)
+{
+	unsigned i;
+	if (!vd_same((const vd_u32 *)a, (const vd_u32 *)b, n >> 2))
+		return 0;
+	for (i = n & ~3u; i < n; i++)
+		if (a[i] != b[i])
+			return 0;
+	return 1;
+}
+
+/* Bytes [*b0, *b1) of a row that hold pixels [x0, x1) at 1 << depth_log2 bits
+   a pixel, widened to whole longs and clipped to "limit" (a multiple of 4) */
+static inline void vd_byte_span(unsigned x0, unsigned x1, unsigned depth_log2, unsigned limit,
+	unsigned *b0, unsigned *b1)
+{
+	const unsigned bits = 1u << depth_log2;
+	unsigned lo = (unsigned)(((unsigned long)x0 * bits) >> 3) & ~3u;
+	unsigned hi = (unsigned)((((unsigned long)x1 * bits + 7) >> 3) + 3) & ~3u;
+	if (hi > limit)
+		hi = limit;
+	if (lo > hi)
+		lo = hi;
+	*b0 = lo;
+	*b1 = hi;
+}
+
 /* Cheap look at a band of rows: only every fourth row, starting at row
    "phase" (0..3). Over four frames every row is looked at once. */
 #define VD_PHASES 4

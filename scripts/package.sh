@@ -5,7 +5,7 @@
 #
 # Usage:
 #   scripts/package.sh [VERSION]               build everything and the archive, then verify it
-#                                              (e.g. scripts/package.sh 0.2.1; give the version
+#                                              (e.g. scripts/package.sh 0.2.3; give the version
 #                                              of AMITOSH_VERSION in main_amiga.cpp)
 #   scripts/package.sh --lharc-amiga [VERSION] build and stage the tree, print the AmigaOS
 #                                              commands that make the archive with a real LhA
@@ -48,7 +48,7 @@ verify() {
 	for f in Amitosh.info README.txt TESTGUIDE.txt "Amitosh/Shared/Amitosh Control" "Amitosh/Shared/.rsrc/Amitosh Control" "Amitosh/Scripts/amitosh-ctl.rexx" Amitosh/Amitosh.info Amitosh/Docs/README.txt Amitosh/Docs/COPYING \
 	         "Amitosh/Amitosh Settings (MUI).info" "Amitosh/Amitosh Settings (GadTools).info" \
 	         "Amitosh/First Boot Assistant.info" "Amitosh/Prepare Amitosh.info" \
-	         README.txt.info TESTGUIDE.txt.info Amitosh/Docs.info Amitosh/Docs/README.txt.info Amitosh/Docs/TESTGUIDE.txt.info; do
+	         README.txt.info TESTGUIDE.txt.info Amitosh/Docs.info Amitosh/Docs/README.txt.info Amitosh/Docs/TESTGUIDE.txt.info Amitosh/Icons/def_hfv.info; do
 		[ -f "$CHK/$f" ] || { echo "MISSING $f"; fail=1; }
 	done
 	# the unpacked tree must equal the staged tree (same files, same bytes), when it is there
@@ -73,12 +73,12 @@ fi
 
 MODE=lha
 if [ "$1" = "--lharc-amiga" ]; then MODE=amiga; shift; fi
-VER="${1:-0.2.1}"
+VER="${1:-0.2.3}"
 OUT=dist/Amitosh-$VER
 D="$OUT/Amitosh"
 ARCHIVE="dist/Amitosh-$VER.lha"
 
-rm -rf "$OUT" "$ARCHIVE"; mkdir -p "$D/CPU" "$D/Docs" "$D/Shared" "$D/Scripts"
+rm -rf "$OUT" "$ARCHIVE"; mkdir -p "$D/CPU" "$D/Docs" "$D/Shared" "$D/Scripts" "$D/Icons"
 # from scratch: objects do not depend on the Makefile's compiler flags
 rm -rf build/68020 build/68040 build/68060
 for c in 68020 68040 68060; do make CPU=$c >/dev/null; done
@@ -107,6 +107,8 @@ for f in "$OUT/README.txt" "$OUT/TESTGUIDE.txt" "$D/Docs/README.txt" "$D/Docs/TE
 	python3 tools/docicon/docicon.py "$f.info"
 done
 cp icon/amitosh-drawer.info "$D/Docs.info"
+# project icon for Mac disk images: double-click starts Amitosh with the image (README, "Double-click")
+cp icon/def_hfv.info "$D/Icons/def_hfv.info"
 # the Mac-side helper, ready to be the Mac's shared folder (data fork + .rsrc + .finf)
 python3 tools/macagent/build.py "$D/Shared" >/dev/null
 cp tools/amitoshctl/amitosh-ctl.rexx tools/amitoshctl/amitosh-mount.rexx "$D/Scripts/"

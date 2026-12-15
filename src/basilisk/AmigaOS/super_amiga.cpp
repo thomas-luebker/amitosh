@@ -85,7 +85,7 @@ static APTR saved_splower, saved_spupper;
  *  Privileged instruction log (pref privlog): which sites does the Mac execute?
  */
 
-#define PRIV_SITES 128
+#define PRIV_SITES 512		// a power of two: open hash on the PC
 static struct priv_site { uint32 pc; uint16 op, ext; uint32 count; } priv_sites[PRIV_SITES];
 static uint32 priv_nsites = 0, priv_dropped = 0, priv_safe = 0, priv_mbit = 0;
 
@@ -103,23 +103,27 @@ static bool priv_is_safe(uint16 op)
 	return false;
 }
 
+// Every site is counted (the safe ones too: where the trap time goes)
 static void priv_record(uint32 pc)
 {
 	uint16 op = *(uint16 *)pc;
-	for (uint32 i = 0; i < priv_nsites; i++)
-		if (priv_sites[i].pc == pc && priv_sites[i].op == op) {
-			priv_sites[i].count++;
+	uint32 h = (pc >> 1) * 2654435761u;
+	for (uint32 k = 0; k < 16; k++) {
+		priv_site *s = &priv_sites[(h >> 23) + k & (PRIV_SITES - 1)];
+		if (s->pc == pc && s->op == op) {
+			s->count++;
 			return;
 		}
-	if (priv_nsites == PRIV_SITES) {
-		priv_dropped++;
-		return;
+		if (!s->pc) {
+			s->pc = pc;
+			s->op = op;
+			s->ext = *(uint16 *)(pc + 2);
+			s->count = 1;
+			priv_nsites++;
+			return;
+		}
 	}
-	priv_site *s = &priv_sites[priv_nsites++];
-	s->pc = pc;
-	s->op = op;
-	s->ext = *(uint16 *)(pc + 2);
-	s->count = 1;
+	priv_dropped++;
 }
 
 // From doprivviol (supervisor mode, no OS calls)
@@ -129,22 +133,35 @@ extern "C" void PrivLogSite(uint32 pc)
 		priv_mbit++;
 	if (priv_is_safe(*(uint16 *)pc))
 		priv_safe++;
-	else
-		priv_record(pc);
+	priv_record(pc);
 }
 
-static void priv_dump(void)
+// The 40 busiest sites (and their count): from the presenter at the Finder and at quit
+void SuperPrivDump(void)
 {
 	if (!PrivLogOn)
 		return;
-	hlog("PRIVLOG %ld sites (%ld dropped), %ld safe traps, M bit seen %ld times",
-		(long)priv_nsites, (long)priv_dropped, (long)priv_safe, (long)priv_mbit);
-	for (uint32 i = 0; i < priv_nsites; i++) {
-		const priv_site *s = &priv_sites[i];
+	uint32 total = 0;
+	for (uint32 i = 0; i < PRIV_SITES; i++)
+		total += priv_sites[i].count;
+	hlog("PRIVLOG %ld sites (%ld dropped), %ld traps, %ld safe traps, M bit seen %ld times",
+		(long)priv_nsites, (long)priv_dropped, (long)total, (long)priv_safe, (long)priv_mbit);
+	static unsigned char done[PRIV_SITES];
+	memset(done, 0, sizeof(done));
+	for (int k = 0; k < 40; k++) {
+		int best = -1;
+		for (int i = 0; i < PRIV_SITES; i++)
+			if (!done[i] && priv_sites[i].count && (best < 0 || priv_sites[i].count > priv_sites[best].count))
+				best = i;
+		if (best < 0)
+			break;
+		done[best] = 1;
+		const priv_site *s = &priv_sites[best];
 		bool rom = s->pc >= ROMBaseMac && s->pc < ROMBaseMac + ROMSize;
-		hlog("PRIVLOG %s %08lx op %04lx %04lx count %ld", rom ? "rom" : "ram",
-			(unsigned long)(rom ? s->pc - ROMBaseMac : s->pc),
-			(unsigned long)s->op, (unsigned long)s->ext, (long)s->count);
+		bool ram = s->pc >= RAMBaseMac && s->pc < RAMBaseMac + RAMSize;
+		hlog("PRIVLOG %s %08lx op %04lx %04lx count %ld%s", rom ? "rom" : ram ? "ram" : "abs",
+			(unsigned long)(rom ? s->pc - ROMBaseMac : ram ? s->pc - RAMBaseMac : s->pc),
+			(unsigned long)s->op, (unsigned long)s->ext, (long)s->count, priv_is_safe(s->op) ? " (safe)" : "");
 	}
 }
 
@@ -414,7 +431,7 @@ void SuperStop(void)
 void SuperRemove(void)
 {
 	SuperStop();
-	priv_dump();
+	SuperPrivDump();
 	soft_free();
 	if (!hooks_installed)
 		return;

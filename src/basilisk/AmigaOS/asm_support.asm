@@ -38,6 +38,9 @@ DEBUG_DETAIL	SET 1
 		XDEF	_Cas2SetVec
 		XDEF	_AlineBlobStart
 		XDEF	_AlineBlobEnd
+		XDEF	_PrivBlobStart
+		XDEF	_PrivBlobEnd
+		XDEF	_PrivViolEntry
 		XDEF	_VecGet
 		XDEF	_VecSet
 		XDEF	_AlineTestLoop
@@ -77,6 +80,10 @@ DEBUG_DETAIL	SET 1
 		XREF	_ROMSize
 		XREF	_FlineMacCount		;F-line exceptions passed to the Mac (HEARTBEAT exc)
 		XREF	_FlineMacPC
+		XREF	_MacExcCount		;zero divide/CHK/TRAPV passed to the Mac (HEARTBEAT macexc)
+		XREF	_MacExcVector
+		XREF	_MacExcPC
+		XREF	_MacExcAddr
 		XREF	_EmulatedSR
 		XREF	_IrqHold		;pref irqhold
 		XREF	_ProfOn			;pref profile (profile_amiga.cpp)
@@ -91,8 +98,10 @@ DEBUG_DETAIL	SET 1
 		XREF	_in_emulop
 		XREF	_cur_op
 		XREF	_amiga_quit_request
+		XREF	_quit_force
 		XREF	_ExcStack
 		XREF	_exc_count
+		XREF	_ExcDepth
 		XREF	_IRQSigMask
 		XREF	_InterruptFlags
 		XREF	_NestIrq
@@ -183,7 +192,14 @@ _AtomicOr	move.l	4(sp),a0
 * in the slots. The code is called by the Mac in user mode and calls exec
 * directly, so a Mac flush costs no privilege violation or illegal instruction
 * trap of ours. Layout: exec base (0), &FlushCounts[0] (4), previous _HWPriv
-* (8), then the offsets of the HWPriv, CacheFlush and BlockMove entries (12).
+* (8), then the offsets of the HWPriv, CacheFlush and BlockMove entries (12),
+* a 68060 flag (18) and the largest range that is flushed line by line (20).
+*
+* A range flush through exec empties the whole cache on a 68060 for anything
+* above a few lines (measured on a TF4060: 16 us for the call and up to 0.24 ms
+* until the caches are full again), and the Mac flushes after every BlockMove.
+* Ranges up to fl_max bytes are therefore pushed line by line in supervisor
+* mode (0.5 us per line). Like exec this takes logical for physical addresses.
 *
 
 		CNOP	0,4
@@ -194,6 +210,8 @@ fl_old		dc.l	0
 		dc.w	fl_hwpriv-_FlushBlobStart
 		dc.w	fl_cacheflush-_FlushBlobStart
 		dc.w	fl_blockmove-_FlushBlobStart
+fl_060		dc.w	0
+fl_max		dc.l	0
 
 fl_hwpriv	cmp.w	#1,d0			;FlushInstructionCache
 		beq.s	fl_hwall
@@ -226,9 +244,33 @@ fl_all		movem.l	d0-d1/a0-a1/a6,-(sp)
 		rts
 
 fl_range	move.l	a1,d0			;length
-		move.l	#$0808,d1		;CACRF_ClearI|CACRF_ClearD
 		move.l	fl_sys(pc),a6
+		cmp.l	fl_max(pc),d0
+		bhi.s	fl_exec
+		move.l	a5,-(sp)
+		lea	fl_lines(pc),a5
+		jsr	-30(a6)			;Supervisor()
+		move.l	(sp)+,a5
+		rts
+fl_exec		move.l	#$0808,d1		;CACRF_ClearI|CACRF_ClearD
 		jmp	-642(a6)		;CacheClearE
+
+; supervisor mode: a0 start, d0 length
+fl_lines	move.l	a0,d1
+		add.l	d0,d1			;end
+		move.l	a0,d0
+		and.w	#$fff0,d0
+		move.l	d0,a0
+1$		dc.w	$f4e8			;cpushl bc,(a0)
+		lea	16(a0),a0
+		cmp.l	d1,a0
+		bcs.s	1$
+		tst.w	fl_060(pc)
+		beq.s	2$
+		dc.w	$4e7a,$0002		;movec cacr,d0
+		bset	#22,d0			;clear the branch cache too
+		dc.w	$4e7b,$0002		;movec d0,cacr
+2$		rte
 
 ; replaces the cache push at the end of BlockMove (a0 start, a1 length)
 fl_blockmove	movem.l	d1/a0-a1/a6,-(sp)
@@ -599,6 +641,46 @@ al_chain	move.l	(sp)+,a0
 _AlineBlobEnd
 
 *
+* Direct privilege violation vector (pref directtraps)
+*
+* The same for vector 8: a privileged instruction of the Mac goes straight to
+* "doprivviol" (2.5 us less per instruction on a 68060 at 50 MHz than through
+* exec). Only for our task, from user mode and with the pc in the Mac's memory:
+* exec's own Supervisor() raises this exception on purpose and stays exec's.
+* Layout: 'PRIV' (0), previous vector (4), emulation task (8), exec base (12),
+* handler (16), lowest (20) and end (24) of the Mac's memory, code (28).
+*
+		CNOP	0,4
+_PrivBlobStart	dc.l	'PRIV'
+pv_old		dc.l	0
+pv_task		dc.l	0
+pv_sys		dc.l	0
+pv_handler	dc.l	0
+pv_lo		dc.l	0
+pv_hi		dc.l	0
+
+pv_entry	move.l	a0,-(sp)
+		move.l	pv_sys(pc),a0
+		move.l	276(a0),a0		;ThisTask
+		cmpa.l	pv_task(pc),a0
+		bne.s	pv_chain
+		btst	#5,4(sp)		;from supervisor mode: not the Mac
+		bne.s	pv_chain
+		move.l	6(sp),a0		;pc
+		cmpa.l	pv_lo(pc),a0
+		bcs.s	pv_chain
+		cmpa.l	pv_hi(pc),a0
+		bcc.s	pv_chain
+		move.l	(sp),a0			;the slot stays: doprivviol keeps d0 there
+		move.l	pv_handler(pc),-(sp)
+		rts
+pv_chain	move.l	(sp)+,a0
+		move.l	pv_old(pc),-(sp)
+		rts
+		CNOP	0,4
+_PrivBlobEnd
+
+*
 * ULONG VecGet(ULONG offset) / void VecSet(ULONG offset, ULONG value):
 * a vector in the table at VBR
 *
@@ -896,6 +978,7 @@ _ReadCACR:
 ; address above the frame of an exception taken from user mode. Normally
 ; ExecBase->SysStkUpper; lower if something left data on that stack.
 		XDEF	_ReadSSPBase
+		XDEF	_SspDrop
 _ReadSSPBase:
 		movem.l	a5-a6,-(sp)
 		move.l	_SysBase,a6
@@ -906,6 +989,31 @@ _ReadSSPBase:
 .super		move.l	sp,d0
 		addq.l	#8,d0
 		rte
+
+; ULONG SspDrop(ULONG base, ULONG bytes): take bytes (a multiple of 4) off the
+; supervisor stack, but only if its base (as ReadSSPBase) is exactly base - bytes,
+; that is, if precisely those bytes were left there since base was measured.
+; Returns the base found (before any drop). For QuitEmulator: quitting inside
+; our task exception leaves exec's Exception() return address there for good.
+_SspDrop	movem.l	d2/a5-a6,-(sp)
+		movem.l	16(sp),d1-d2		;d1 base, d2 bytes
+		move.l	_SysBase,a6
+		lea	.drop(pc),a5
+		jsr	-30(a6)			;Supervisor()
+		movem.l	(sp)+,d2/a5-a6
+		rts
+.drop		ori	#$0700,sr		;nothing in between
+		lea	8(sp),a0		;the base: above Supervisor()'s format 0 frame
+		move.l	a0,d0
+		tst.l	d2
+		beq.s	1$
+		sub.l	d2,d1
+		cmp.l	a0,d1			;exactly those bytes?
+		bne.s	1$
+		move.l	4(sp),4(sp,d2.l)	;move the frame up over them (upper half first)
+		move.l	(sp),(sp,d2.l)
+		add.l	d2,sp
+1$		rte
 
 ; Profiler hook: no registers changed (the condition codes are)
 PROF		MACRO
@@ -919,6 +1027,8 @@ PROF		MACRO
 
 _ExceptionHandlerAsm
 		move.l	d0,-(sp)		;Save d0
+		addq.l	#1,_ExcDepth		;exec's Exception() has its return address on the
+						;supervisor stack until we return (QuitEmulator, SspDrop)
 
 		and.l	#SIGBREAKF_CTRL_C,d0	;CTRL-C?
 		bne	2$
@@ -987,6 +1097,7 @@ _ExceptionHandlerAsm
 		tst.w	_NestIrq
 		bne.s	15$
 		move.l	(sp)+,d0		;Restore d0
+		subq.l	#1,_ExcDepth
 		rts
 
 15$		movem.l	d0-d1/a0-a1/a6,-(sp)
@@ -1008,6 +1119,7 @@ _ExceptionHandlerAsm
 17$		movem.l	(sp)+,d0-d1/a0-a1/a6
 		move.l	(sp)+,d0		;the signals exec re-enables
 		or.l	_IRQSigMask,d0
+		subq.l	#1,_ExcDepth
 		rts
 
 8$		move.w	#1,_nest_missed		;(only read with pref nestirq)
@@ -1016,9 +1128,12 @@ _ExceptionHandlerAsm
 		addq.l	#1,_irq_held
 18$		PROF	_prof_irq_masked
 		move.l	(sp)+,d0		;Restore d0
+		subq.l	#1,_ExcDepth
 		rts
 
-2$		JSRLIB	Forbid			;Waiting for Dos signal?
+2$		tst.l	_quit_force		;forced quit (QuitWatch): do not wait for DOS
+		bne.s	21$
+		JSRLIB	Forbid			;Waiting for Dos signal?
 		sub.l	a1,a1
 		JSRLIB	FindTask
 		move.l	d0,a0
@@ -1030,6 +1145,10 @@ _ExceptionHandlerAsm
 		btst	#SIGB_DOS,d1
 		bne	5$
 
+		bra.s	3$
+21$		sub.l	a1,a1
+		JSRLIB	FindTask
+		move.l	d0,a0
 3$		lea	TC_SIZE(a0),a0		;No, remove pending Dos packets
 		JSRLIB	GetMsg
 
@@ -1039,8 +1158,9 @@ _ExceptionHandlerAsm
 		moveq	#0,d0			;Disable all exception signals
 		moveq	#-1,d1
 		JSRLIB	SetExcept
-		jsr	_quit_emulator		;CTRL-C, quit emulator
+		jsr	_quit_emulator		;CTRL-C, quit emulator (does not return)
 4$		move.l	(sp)+,d0
+		subq.l	#1,_ExcDepth
 		rts
 
 5$		move.l	#1,_amiga_quit_request	;not now: remember it (EMUL_OP_IRQ, tick_func)
@@ -1136,7 +1256,11 @@ domacexc	movem.l	d0/a0-a1,-(sp)		;0 d0, 4 a0, 8 a1, 12 vector, 16 SR, 18 PC, 22 
 		blo.s	1$
 		movem.l	(sp)+,d0/a0-a1
 		bra	trapcrash
-1$		move.l	12(sp),d0
+1$		addq.l	#1,_MacExcCount		;HEARTBEAT macexc: which instruction
+		move.l	12(sp),_MacExcVector
+		move.l	18(sp),_MacExcPC
+		move.l	24(sp),_MacExcAddr
+		move.l	12(sp),d0
 		lsl.l	#2,d0
 		move.l	d0,a1			;Mac vector (the Mac's table is at 0)
 		move.l	usp,a0
@@ -1419,6 +1543,7 @@ fp_done		add.l	6+2*4(sp),d0		;new pc
 *   so we have to emulate certain privileged instructions
 *
 
+_PrivViolEntry
 doprivviol	addq.l	#1,_FlushCounts		;privileged instruction traps
 		tst.w	_PrivLogOn
 		beq.s	1$
@@ -1453,6 +1578,8 @@ doprivviol	addq.l	#1,_FlushCounts		;privileged instruction traps
 
 		cmp.w	#$46ef,d0		;move (xxxx,sp),sr?
 		beq	movetosrsprel
+		cmp.w	#$46d7,d0		;move (sp),sr? (SCC LocalTalk drivers)
+		beq	movetosrsp
 		cmp.w	#$46d8,d0		;move (a0)+,sr?
 		beq	movetosra0p
 		cmp.w	#$46d9,d0		;move (a1)+,sr?
@@ -1654,6 +1781,13 @@ movetosrsprel	move.l	a0,-(sp)		;Save a0
 		move.w	(a0,d0.w),d0		;Read word
 		move.l	(sp)+,a0		;Restore a0
 		bra.s	storesr4
+
+; move (sp),sr: the word on top of the Mac stack, the stack stays
+movetosrsp	move.l	a0,-(sp)		;Save a0
+		move.l	usp,a0			;Get user stack pointer
+		move.w	(a0),d0			;Read word
+		move.l	(sp)+,a0		;Restore a0
+		bra	storesr2
 
 ; move (a0)+,sr
 movetosra0p	move.w	(a0)+,d0		;Read word
@@ -2008,7 +2142,55 @@ movecfromcr	move.w	([6,sp],2),d0		;Get next instruction word
 		cmp.w	#$0007,d0		;movec dtt1,d0
 		beq.s	movecdtt1d0
 
+		move.w	d0,-(sp)		;movec vbr into any other register?
+		and.w	#$0fff,d0
+		cmp.w	#$0801,d0
+		bne.s	.notvbr
+		move.w	(sp)+,d0
+		bra.s	movecvbrany
+.notvbr		addq.l	#2,sp
 		bra	pv_unhandled
+
+; movec vbr,Rn for the registers not handled above: Rn = 0, as there. SoftwareFPU
+; (Mac OS 7.5.5 image, loads only when there is no FPU: 68020/68030 Amigas) reads
+; the VBR with "movec vbr,d7" from user mode below Mac OS 8.5.
+movecvbrany	lsr.w	#8,d0
+		lsr.w	#4,d0			;0-7 d0-d7, 8-15 a0-a7
+		cmp.w	#15,d0			;a7: not emulated
+		beq	pv_unhandled
+		jmp	.vbrtab(pc,d0.w*4)
+.vbrtab		clr.l	(sp)			;d0 (saved on the stack)
+		bra.s	.vbrdone
+		moveq	#0,d1
+		bra.s	.vbrdone
+		moveq	#0,d2
+		bra.s	.vbrdone
+		moveq	#0,d3
+		bra.s	.vbrdone
+		moveq	#0,d4
+		bra.s	.vbrdone
+		moveq	#0,d5
+		bra.s	.vbrdone
+		moveq	#0,d6
+		bra.s	.vbrdone
+		moveq	#0,d7
+		bra.s	.vbrdone
+		sub.l	a0,a0
+		bra.s	.vbrdone
+		sub.l	a1,a1
+		bra.s	.vbrdone
+		sub.l	a2,a2
+		bra.s	.vbrdone
+		sub.l	a3,a3
+		bra.s	.vbrdone
+		sub.l	a4,a4
+		bra.s	.vbrdone
+		sub.l	a5,a5
+		bra.s	.vbrdone
+		sub.l	a6,a6
+.vbrdone	move.l	(sp)+,d0
+		addq.l	#4,2(sp)
+		rte
 
 ; movec cacr,d0
 moveccacrd0	move.l	(sp)+,d0
@@ -2332,6 +2514,154 @@ CopyTrapStack:
 
 		move.l	(3*4,sp),-(a0)		;copy return address to new top of stack 
 		move.l	a0,sp
+		rts
+
+*
+* QuickDraw acceleration (qdaccel_amiga.cpp, include/qdaccel.h). Once the
+* System is up the Mac's BitBlt vector ($1A00) points at one of these. Same
+* technique as ShapeShifter's MacEmulQDAccel.asm (Christian Bauer, ISC); our
+* own code. Registers as QuickDraw passes them: a2 source rect, a3 destination
+* rect, a4 source PixMap, a5 destination PixMap, a6 the caller's frame.
+* Anything not taken goes on to the old routine with every register intact.
+*
+		XDEF	_PrivPushMask7
+		XDEF	_PrivPushMask6
+		XDEF	_PrivPushSet6
+
+*
+* Pref privinline: "move sr,-(sp)" followed by "ori #$0700,sr" is the Mac's way
+* of switching interrupts off for a moment (queues, Memory Manager, drivers).
+* In user mode each of the two is a privilege violation, about 8 us on a 68060
+* at 50 MHz, and a boot of 7.5.5 makes 40,000 such pairs. The six bytes are
+* replaced by a jsr to one of these (privinline.h): same result, no trap.
+*   in:  (sp) return address
+*   out: (sp) the SR word as pushsr would have pushed it (EmulatedSR's high
+*        byte, the condition codes below), EmulatedSR masked, condition codes
+*        and all registers unchanged
+* _PrivPushMask7: ori #$0700     _PrivPushMask6: ori #$0600
+* _PrivPushSet6:  ori #$0600 + andi #$feff (the mask ends as 6)
+*
+_PrivPushMask7	move.w	ccr,-(sp)		;[ccr.w][ret.l]
+		move.l	d0,-(sp)
+		move.l	6(sp),d0		;return address
+		move.w	4(sp),8(sp)		;condition codes into the low byte of the SR word
+		move.b	_EmulatedSR,8(sp)	;its high byte
+		move.l	d0,4(sp)
+		or.b	#$07,_EmulatedSR
+		move.l	(sp)+,d0
+		move.w	4(sp),ccr
+		rts
+
+_PrivPushMask6	move.w	ccr,-(sp)
+		move.l	d0,-(sp)
+		move.l	6(sp),d0
+		move.w	4(sp),8(sp)
+		move.b	_EmulatedSR,8(sp)
+		move.l	d0,4(sp)
+		or.b	#$06,_EmulatedSR
+		move.l	(sp)+,d0
+		move.w	4(sp),ccr
+		rts
+
+_PrivPushSet6	move.w	ccr,-(sp)
+		move.l	d0,-(sp)
+		move.l	6(sp),d0
+		move.w	4(sp),8(sp)
+		move.b	_EmulatedSR,8(sp)
+		move.l	d0,4(sp)
+		or.b	#$06,_EmulatedSR
+		and.b	#$fe,_EmulatedSR
+		move.l	(sp)+,d0
+		move.w	4(sp),ccr
+		rts
+
+		XDEF	_QDBltDirect
+		XDEF	_QDBltDirty
+		XDEF	_QDBltOp
+		XREF	_QDBltOld
+		XREF	_QDScreenBase
+		XREF	_QDHeight
+		XREF	_QDDirtyBands
+		XREF	_QDSkips
+		XREF	_QDSmall
+		XREF	_QDAll
+		XREF	_QDMinPix
+		XREF	_QDMinHalf
+
+* The Mac draws into the card's memory: fills, inverts and screen-to-screen
+* copies go to the host (one EmulOp, d0 = 1 when it did the work). The quick
+* tests here keep the EmulOp off every other call (text, off-screen drawing,
+* rectangles too small to be worth the card).
+_QDBltDirect	movem.l	d0-d2,-(sp)
+		tst.l	_QDAll			;pref qdaccellog: every call to the host
+		bne.s	qd_call
+		move.l	(a5),d0			;destination baseAddr
+		cmp.l	_QDScreenBase,d0
+		bne.s	qd_skip
+		move.l	_QDMinHalf,d1		;smallest copy or invert, pixels
+		move.w	-152(a6),d2		;transfer mode
+		beq.s	1$			;srcCopy
+		cmp.w	#10,d2			;patXor
+		beq.s	2$
+		cmp.w	#8,d2			;patCopy
+		bne.s	qd_skip
+		move.l	_QDMinPix,d1		;smallest fill, pixels
+		bra.s	2$
+1$		move.l	(a4),d0			;srcCopy: the source must be the screen too
+		cmp.l	_QDScreenBase,d0
+		bne.s	qd_skip
+2$		move.w	6(a3),d0		;destination width (before the clip)
+		sub.w	2(a3),d0
+		ble.s	qd_skip
+		move.w	4(a3),d2		;height
+		sub.w	(a3),d2
+		ble.s	qd_skip
+		mulu.w	d2,d0
+		cmp.l	d1,d0
+		blo.s	qd_small
+qd_call		movem.l	(sp)+,d0-d2
+		move.l	d0,-(sp)
+_QDBltOp	dc.w	$713b			;EmulOp QDACCEL (the install writes the form in use)
+		tst.l	d0
+		movem.l	(sp)+,d0		;movem leaves the flags alone
+		beq.s	qd_old
+		rts
+qd_small	addq.l	#1,_QDSmall
+		bra.s	qd_rest
+qd_skip		addq.l	#1,_QDSkips
+qd_rest		movem.l	(sp)+,d0-d2
+qd_old		move.l	_QDBltOld,-(sp)
+		rts
+
+* The Mac draws into a frame buffer the presenter copies: the Mac's own
+* routine draws, and the 16-row bands of the destination rectangle are
+* marked for the presenter, which looks at them at its next tick.
+_QDBltDirty	movem.l	d0-d2/a0,-(sp)
+		move.l	(a5),d0
+		cmp.l	_QDScreenBase,d0
+		bne.s	9$
+		move.w	6(a5),d2		;bounds.top
+		move.w	(a3),d0			;destination top, local
+		sub.w	d2,d0
+		bpl.s	1$
+		moveq	#0,d0
+1$		move.w	4(a3),d1		;bottom
+		sub.w	d2,d1
+		cmp.w	_QDHeight+2,d1
+		ble.s	2$
+		move.w	_QDHeight+2,d1
+2$		cmp.w	d0,d1
+		ble.s	9$
+		subq.w	#1,d1
+		lsr.w	#4,d0			;first band
+		lsr.w	#4,d1			;last band
+		sub.w	d0,d1
+		lea	_QDDirtyBands,a0
+		add.w	d0,a0
+3$		st	(a0)+
+		dbra	d1,3$
+9$		movem.l	(sp)+,d0-d2/a0
+		move.l	_QDBltOld,-(sp)
 		rts
 
 		END

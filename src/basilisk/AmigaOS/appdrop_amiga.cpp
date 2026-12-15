@@ -42,6 +42,7 @@
 #include "appdrop_amiga.h"
 
 extern "C" void hlog(const char *, ...);		// kprintf.c: processes only (not the emulation task)
+extern "C" void mlog(const char *, ...);		// kprintf.c: queued, any context
 extern void KeepCodeResident(const char *why);	// main_amiga.cpp
 
 struct Library *WorkbenchBase = NULL;			// presenter process only
@@ -57,9 +58,11 @@ static char drop_where[80];			// the same for people: "Amiga/Dropped"
 // ---- the drop process ----
 
 struct drop_job {
-	struct Message msg;
+	struct Message msg;			// mn_ReplyPort NULL: the drop process frees the job; else it replies
 	int count;
 	int left_out;				// icons beyond DROP_MAX_ITEMS
+	int mount_only;				// a second Amitosh hands over an image: mount it, never copy
+	int result;				// mount_only: R_MOUNTING, R_REFUSED or R_FAILED of the first path
 	char path[DROP_MAX_ITEMS][PATH_MAX_LEN];
 };
 
@@ -81,6 +84,34 @@ static volatile ULONG ev_head = 0, ev_tail = 0;	// head: written by the worker; 
 volatile int appdrop_pending = 0;
 static volatile int nm_queued = 0;			// our notification record is in the Mac's queue
 static uint32 irq_wait = 0;
+static volatile int shutdown_wanted = 0;	// the Amiga asked the Mac to shut down (quit requester)
+
+// Any process: the Mac is to do Special > Shut Down at its next task time (rom_patches.cpp:
+// the response procedure of the task time notification calls ShutDwnPower)
+void appdrop_request_shutdown(void)
+{
+	shutdown_wanted = 1;
+	BARRIER();
+	appdrop_pending = 1;
+}
+
+// Any process: the user went back to the Mac before it took the request
+int appdrop_cancel_shutdown(void)
+{
+	const int was = shutdown_wanted;
+	shutdown_wanted = 0;
+	return was;
+}
+
+// Emulation task, at Mac task time: 1 once after appdrop_request_shutdown()
+int appdrop_take_shutdown(void)
+{
+	if (!shutdown_wanted)
+		return 0;
+	shutdown_wanted = 0;
+	mlog("QUIT step: Amiga asked for a Mac Shut Down: the Finder is brought to the front and asked to Shut Down");
+	return 1;
+}
 
 // ---- status for the window title (written by the worker and the emulation task) ----
 
@@ -373,7 +404,7 @@ static bool copy_tree(BPTR dir, const char *src, const char *dst, uint32 *files)
 
 enum { R_COPIED, R_MOUNTING, R_REFUSED, R_FAILED };
 
-static int drop_one(const char *path, int index, int count)
+static int drop_one(const char *path, int index, int count, bool mount_only)
 {
 	char name[DROP_NAME_MAX + 1], full[PATH_MAX_LEN];
 	set_status(1, "Amitosh - %.60s (%ld of %ld)", leaf(path), (long)index, (long)count);
@@ -412,6 +443,12 @@ static int drop_one(const char *path, int index, int count)
 			UnLock(lock);
 			return R_MOUNTING;
 		}
+	}
+	if (mount_only) {
+		say("%.200s is not a Mac disk image: not mounted", path);
+		FreeDosObject(DOS_FIB, fib);
+		UnLock(lock);
+		return R_REFUSED;
 	}
 
 	if (!drop_dir[0]) {
@@ -493,9 +530,16 @@ static int drop_one(const char *path, int index, int count)
 static void run_job(drop_job *job)
 {
 	int copied = 0, mounting = 0, refused = 0, failed = 0;
-	hlog("DROP %ld icon(s) dropped on the Mac window", (long)job->count);
+	if (job->mount_only)
+		hlog("DROP an image handed over by a second Amitosh start: %.200s", job->path[0]);
+	else
+		hlog("DROP %ld icon(s) dropped on the Mac window", (long)job->count);
+	job->result = R_FAILED;
 	for (int i = 0; i < job->count && !worker_quit; i++) {
-		switch (drop_one(job->path[i], i + 1, job->count)) {
+		const int r = drop_one(job->path[i], i + 1, job->count, job->mount_only != 0);
+		if (i == 0)
+			job->result = r;
+		switch (r) {
 			case R_COPIED: copied++; break;
 			case R_MOUNTING: mounting++; break;
 			case R_REFUSED: refused++; break;
@@ -546,7 +590,10 @@ static __saveds void worker_func(void)
 		drop_job *job;
 		while (!worker_quit && (job = (drop_job *)GetMsg(port)) != NULL) {
 			run_job(job);
-			FreeVec(job);
+			if (job->msg.mn_ReplyPort)
+				ReplyMsg(&job->msg);		// a second Amitosh waits for it and frees it
+			else
+				FreeVec(job);
 		}
 	}
 
@@ -554,8 +601,13 @@ static __saveds void worker_func(void)
 	worker_port = NULL;
 	Permit();
 	drop_job *job;
-	while ((job = (drop_job *)GetMsg(port)) != NULL)
-		FreeVec(job);
+	while ((job = (drop_job *)GetMsg(port)) != NULL) {
+		if (job->msg.mn_ReplyPort) {
+			job->result = R_FAILED;
+			ReplyMsg(&job->msg);
+		} else
+			FreeVec(job);
+	}
 	DeleteMsgPort(port);
 	FreeVec(copy_buf);
 	copy_buf = NULL;
@@ -618,6 +670,93 @@ void AppDropExit(void)
 		hlog("QUIT drop process ended");
 	worker = NULL;
 }
+
+// ===========================================================================
+//  Double-clicked images (main_amiga.cpp, BOOT=)
+// ===========================================================================
+
+int AppDropImageKind(const char *path)
+{
+	static uint8 hdr[IMGFMT_HDR_BYTES];
+	BPTR lock = Lock((STRPTR)path, ACCESS_READ);
+	if (!lock)
+		return -1;
+	struct FileInfoBlock *fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
+	int kind = 0;
+	if (fib && Examine(lock, fib) && fib->fib_DirEntryType < 0) {
+		uint32 hn = 0;
+		BPTR fh = Open((STRPTR)path, MODE_OLDFILE);
+		if (fh) {
+			LONG n = Read(fh, hdr, sizeof(hdr));
+			if (n > 0)
+				hn = n;
+			Close(fh);
+		}
+		if (drop_classify(path, (uint32)fib->fib_Size, hdr, hn) == DROP_MOUNT)
+			kind = mnt_pick_kind(path, (uint32)fib->fib_Size, hdr, hn);
+	}
+	if (fib)
+		FreeDosObject(DOS_FIB, fib);
+	UnLock(lock);
+	return kind;
+}
+
+struct MsgPort *volatile *AppDropPortVar(void)
+{
+	return &worker_port;
+}
+
+unsigned long AppDropJobSize(void)
+{
+	return sizeof(drop_job);
+}
+
+int AppDropHandOver(struct MsgPort *volatile *port_var, const char *path)
+{
+	if (strlen(path) >= PATH_MAX_LEN)
+		return APPDROP_HO_FAILED;
+	struct MsgPort *reply = CreateMsgPort();
+	drop_job *job = (drop_job *)AllocVec(sizeof(drop_job), MEMF_PUBLIC | MEMF_CLEAR);
+	if (!reply || !job) {
+		if (reply)
+			DeleteMsgPort(reply);
+		if (job)
+			FreeVec(job);
+		return APPDROP_HO_FAILED;
+	}
+	job->msg.mn_Node.ln_Type = NT_MESSAGE;
+	job->msg.mn_Length = sizeof(*job);
+	job->msg.mn_ReplyPort = reply;
+	job->count = 1;
+	job->mount_only = 1;
+	strcpy(job->path[0], path);
+	bool sent = false;
+	Forbid();
+	if (*port_var) {
+		PutMsg(*port_var, &job->msg);
+		sent = true;
+	}
+	Permit();
+	if (!sent) {
+		DeleteMsgPort(reply);
+		FreeVec(job);
+		return APPDROP_HO_NO_DROP;
+	}
+	// The drop process examines the file and posts the mount: a second or so. If it
+	// never answers (the first Amitosh hangs), the job and the port stay allocated:
+	// the drop process may still reply into them.
+	for (int i = 0; i < 30 * 50; i += 5) {
+		if (GetMsg(reply)) {
+			const int r = job->result;
+			DeleteMsgPort(reply);
+			FreeVec(job);
+			return r == R_MOUNTING ? APPDROP_HO_MOUNTING : r == R_REFUSED ? APPDROP_HO_NOT_IMAGE : APPDROP_HO_FAILED;
+		}
+		Delay(5);
+	}
+	return APPDROP_HO_NO_ANSWER;
+}
+
 
 // ===========================================================================
 //  Presenter process: the AppWindow and the title bar

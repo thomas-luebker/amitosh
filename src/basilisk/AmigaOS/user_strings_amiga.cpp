@@ -30,6 +30,13 @@ user_string_def platform_strings[] = {
 	{STR_EXTFS_NAME, "Amiga Directory Tree"},
 	{STR_EXTFS_VOLUME_NAME, "Amiga"},
 
+	// The start-up checks (src/amiga/gui/precheck.c) say this with the file name
+	// before the ROM is loaded; these are for what is left (a file that changed since)
+	{STR_NO_ROM_FILE_ERR, "Cannot open the Mac ROM file. Amitosh needs your own copy of the 1 MB ROM of a Quadra 610, 650, 700, 800, 900 or 950 or a Centris 610 or 650. Choose it in the Macintosh tab of the settings, or run the First Boot Assistant."},
+	{STR_ROM_FILE_READ_ERR, "Cannot read the Mac ROM file. Check the drive, or copy the ROM file again."},
+	{STR_ROM_SIZE_ERR, "The Mac ROM file has the wrong size. Amitosh needs a 1 MB ROM: your own copy of the ROM of a Quadra 610, 650, 700, 800, 900 or 950 or a Centris 610 or 650."},
+	{STR_UNSUPPORTED_ROM_TYPE_ERR, "This Mac ROM is from a Mac Amitosh cannot run. Amitosh needs version 067C: the 1 MB ROM of a Quadra 610, 650, 700, 800, 900 or 950 or a Centris 610 or 650."},
+
 	// Purely platform-specific strings
 	{STR_NO_PREPARE_EMUL_ERR, "Low memory is not reserved. Double-click \"Prepare Amitosh\" in the Amitosh drawer once (it restarts the Amiga), then start Amitosh again."},
 	{STR_NO_GADTOOLS_LIB_ERR, "Cannot open gadtools.library V39."},
@@ -55,6 +62,21 @@ user_string_def platform_strings[] = {
 	{STR_MEMTYPE_24BITDMA_LAB, "24-Bit DMA"},
 	{STR_MEMTYPE_ANY_LAB, "Any"},
 	{STR_SCSI_DEVICES_CTRL, "Virtual SCSI Devices"},
+
+	{STR_QUIT_REQ_TITLE, "Amitosh"},
+	{STR_QUIT_REQ_TEXT, "Quit Amitosh?\n\n"
+		"Shut down Mac: the Mac shuts down as with Special > Shut Down\n"
+		"(programs ask to save their documents), then Amitosh quits.\n\n"
+		"Quit now: Amitosh ends at once, unsaved Mac data is lost.\n"
+		"For a Mac that no longer responds."},
+	{STR_QUIT_REQ_GADGETS, "Shut down Mac|Quit now|Cancel"},
+	{STR_QUIT_WAIT_TEXT, "The Mac has not shut down yet.\n\n"
+		"It may be waiting for an answer in a dialog\n"
+		"(for example to save a document), or it does not respond.\n\n"
+		"Quit now: Amitosh ends at once, unsaved Mac data is lost.\n"
+		"Back to the Mac: stop waiting (the Shut Down was cancelled)."},
+	{STR_QUIT_WAIT_GADGETS, "Keep waiting|Quit now|Back to the Mac"},
+	{STR_QUIT_SHUTTING_DOWN, "Amitosh - the Mac is shutting down..."},
 
 	{-1, NULL}	// End marker
 };

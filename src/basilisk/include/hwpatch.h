@@ -8,6 +8,42 @@
 #define HWPATCH_H
 
 /*
+ *  LocalTalk install fails (atlk 1 printer port, atlk 3 modem port). The
+ *  atlk dispatches its selector through a jump table:
+ *      cmpi.w #8,d0 ; bhi.w err ; lsl.w #1,d0 ; move.w (tab,pc,d0.w),d0
+ *      jmp (tab,pc,d0.w) ; tab: dc.w err-tab, install-tab, err-tab, ...
+ *  err: movem.l (sp)+,... ; move.w #-1,d0 ; rts.
+ *  Pointing selector 1 (install) at err makes it answer "not available",
+ *  as for a port in use, before it loads an ltlk. Amitosh has no SCC: with
+ *  Mac OS 8.1's Setup Assistant (AppleTalk on the modem port) ltlk 2 ran, wrote
+ *  $0F to Amiga address 4 through SCCWr and stopped at a privileged
+ *  move (sp),sr. Returns 1 if patched, -1 if it already was (the resource is
+ *  loaded again from memory), 0 if the code was not recognised.
+ */
+static inline int hwpatch_atlk_off(unsigned char *p, unsigned long size)
+{
+	unsigned long o;
+	for (o = 0; o + 12 <= size; o += 2) {
+		unsigned long t, e;
+		if (p[o] != 0x4e || p[o + 1] != 0xfb || p[o + 2] != 0x00 || p[o + 3] != 0x02)
+			continue;			/* jmp (2,pc,d0.w): the table follows */
+		if (o < 8 || p[o - 4] != 0x30 || p[o - 3] != 0x3b || p[o - 6] != 0xe3 || p[o - 5] != 0x48)
+			continue;			/* lsl.w #1,d0 ; move.w (tab,pc,d0.w),d0 */
+		t = o + 4;
+		e = t + ((p[t] << 8) | p[t + 1]);	/* selector 0: the error exit */
+		if (e + 10 > size || p[e] != 0x4c || p[e + 1] != 0xdf || p[e + 4] != 0x30 || p[e + 5] != 0x3c
+				|| p[e + 6] != 0xff || p[e + 7] != 0xff || p[e + 8] != 0x4e || p[e + 9] != 0x75)
+			continue;
+		if (p[t + 2] == p[t] && p[t + 3] == p[t + 1])
+			return -1;			/* already */
+		p[t + 2] = p[t];
+		p[t + 3] = p[t + 1];
+		return 1;
+	}
+	return 0;
+}
+
+/*
  *  The LocalTalk driver (ltlk) waits for an SCC interrupt to clear a flag:
  *      movem.l d1-d4/a0-a3,-(sp) ; bsr.s x ; movem.l (sp)+,d0-d3/a0-a3
  *      tst.b d16(a2) ; bne.s *-4 ; cmpi.w #$8001,(a1)

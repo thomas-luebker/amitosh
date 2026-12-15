@@ -250,6 +250,9 @@ int16 EtherOpen(uint32 pb, uint32 dce)
 	WriteMacInt16(ether_data + ed_ReadPacket + 18, EmulOpWord(M68K_EMUL_OP_ETHER_READ_PACKET));	//2
 	WriteMacInt16(ether_data + ed_ReadPacket + 20, 0x4a43);	//  tst.w	d3
 	WriteMacInt16(ether_data + ed_ReadPacket + 22, 0x4e75);	//  rts
+
+	// A fresh heap block that may have held code before: see InstallExtFS()
+	FlushCodeCache(Mac2HostAddr(ether_data), SIZEOF_etherdata);
 	return 0;
 }
 

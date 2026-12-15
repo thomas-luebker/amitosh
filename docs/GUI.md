@@ -40,6 +40,14 @@ the Shell without it.
   default and the fallback: if AHI cannot be opened or refuses to play, the emulator logs a line
   ("Amitosh sound: ...") and plays through Paula. `ahi.device` is opened only while the requester is
   shown, and by the emulator when AHI is really used.
+  Before `AHI_AllocAudio` the mode is checked (`ahi_mode_problem`, ahipick.c): `AHI_GetAudioAttrs`
+  must know it and open its driver, and for drivers known to stop the machine when their card is
+  missing the card must be there (`ahi_driver_hardware` in soundpref.h: `zz9000ax` needs a ZZ9000 whose
+  `AudioConfig` register has the "AX present" bit; without it zz9000ax.audio raised a recovery alert
+  that blocked an A4000 for minutes). A mode that fails is not allocated: the log says why, Paula plays,
+  and a requester says so once (key `ahi-mode-<id>` in `ENVARC:Amitosh_notes`). With `sound ahi` and
+  no usable default mode, `AHI_BestAudioID` (16 bit stereo) is tried. The mode requester lists only
+  modes that pass (`AHIR_FilterFunc`), and the mode line starts with "No hardware:" for such a mode.
 - **Host check:** shows CPU, MMU, FPU, RTG modes and SANA-II devices found,
   and presets that suit a 68060, PiStorm or Vampire
 - **Problems explained before Start**, not after a crash
@@ -148,7 +156,12 @@ Warnings (shown, can be confirmed with "Start anyway"):
   no Fast RAM)
 - 68060 (`AFF_68060`) with the data cache in copyback mode (`CacheControl(0,0)`), the ShapeShifter
   "68060 under UAE without NOCOPYBACK" case. UAE is not required to warn: it is mentioned in the
-  text when `uae.resource` exists. The fix given: `CPU NOCOPYBACK`.
+  text when `uae.resource` exists. The fix given: `CPU NOCOPYBACK`. Since 0.2.4 a note shown once:
+  no failure is known in Amitosh (the A4000 with a TF4060 ran 7.5.5 and 8.0 with copyback on), so
+  after the requester that showed it (Start anyway or Cancel, or the pre-start warning)
+  `precheck_confirmed` writes `copyback-68060` to `ENVARC:Amitosh_notes`. The start-up log has
+  `INIT 68060 data cache: copyback|write-through` every time. Deleting the notes file brings the
+  note back.
 
 "ROM in Chip memory" does not apply: Amitosh allocates the ROM in the Mac RAM block.
 

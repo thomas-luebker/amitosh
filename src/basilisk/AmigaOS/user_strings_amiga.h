@@ -45,7 +45,14 @@ enum {
 	STR_MEMTYPE_CHIP_LAB,
 	STR_MEMTYPE_24BITDMA_LAB,
 	STR_MEMTYPE_ANY_LAB,
-	STR_SCSI_DEVICES_CTRL
+	STR_SCSI_DEVICES_CTRL,
+
+	STR_QUIT_REQ_TITLE,			// "Really quit?" (close gadget, quit hotkey)
+	STR_QUIT_REQ_TEXT,
+	STR_QUIT_REQ_GADGETS,		// 1 Shut down Mac, 2 Quit now, 0 Cancel
+	STR_QUIT_WAIT_TEXT,			// the Mac has not shut down in time
+	STR_QUIT_WAIT_GADGETS,		// 1 Keep waiting, 2 Quit now, 0 Back to the Mac
+	STR_QUIT_SHUTTING_DOWN		// window title while the Mac shuts down
 };
 
 #endif

@@ -55,7 +55,7 @@ For Mac OS 7.5.5 and for Mac OS 8.x, in a window (`win/W/H/D`), each depth 1 (bl
 1. Start from the icon. The Mac reaches the Finder (note how many seconds).
 2. Colour check: the desktop is **colour at 8 bit, not gray** (the gray bug was a ROM patch; a ROM without the byte pattern gets no patch). 1 bit is black and white. 16/32 bit show true colour (open the Color control panel or a colour picture). No stripes, correct window size.
 3. Mouse follows, click, double-click, menus, keyboard (type a text in SimpleText), and the Amiga stays responsive (drag a Workbench window).
-4. Note the CPU load of the idle Mac desktop (the Mac sleeps only with pref `idlewait true`, default off).
+4. Note the CPU load of the idle Mac desktop (the Mac sleeps while idle with pref `idlesleep`, on by default since 0.2.2; it was `idlewait`, off).
 5. Screenshot.
 
 ## 4. Boot on an own screen

@@ -27,6 +27,19 @@ extern "C" {
 	extern volatile ULONG exc_count;
 }
 
+// Who writes Mac address 0 (main_amiga.cpp, compared around every EmulOp; HEARTBEAT zero)
+#define ZERO_WATCH_MAX 8
+struct ZeroWatchEntry {
+	ULONG inside;		// 1: changed during the EmulOp, 0: between prev_op and opcode (Mac code)
+	ULONG old, value, opcode, prev_opcode, pc, prev_pc, ops, ticks;
+};
+struct ZeroWatchData {
+	volatile ULONG n;	// changes seen (the first ZERO_WATCH_MAX are kept)
+	ULONG seen, prev_op, prev_pc;
+	ZeroWatchEntry e[ZERO_WATCH_MAX];
+};
+extern ZeroWatchData ZeroWatch;
+
 #define CUROP(a, b, c, d) (((ULONG)(a) << 24) | ((ULONG)(b) << 16) | ((ULONG)(c) << 8) | (ULONG)(d))
 
 struct CurOpMark {

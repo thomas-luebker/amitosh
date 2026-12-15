@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "settings.h"
+#include "../report.h"
 #include "textwrap.h"
 #include "precheck.h"
 #include "picklist.h"
@@ -31,15 +32,15 @@ struct Library *MUIMasterBase;
 #define MAKE_ID(a,b,c,d) ((ULONG)(a)<<24 | (ULONG)(b)<<16 | (ULONG)(c)<<8 | (ULONG)(d))
 #endif
 
-static const char version[] __attribute__((used)) = "$VER: Amitosh 0.2 (8.12.2026)";
+static const char version[] __attribute__((used)) = "$VER: Amitosh 0.2.4 (16.12.2026)";
 
 enum { ID_START = 1, ID_SAVE, ID_ABOUT, ID_ABOUTMUI, ID_MUIPREFS, ID_NEWDISK, ID_ROM, ID_ADD, ID_REMOVE, ID_UP, ID_SEL, ID_ASSIST,
-	ID_CFGSEL, ID_CFGNEW, ID_CFGDUP, ID_CFGDEL, ID_USESHARED, ID_ALLDRIVES, ID_SOUND, ID_AHIPICK, ID_DKIND, ID_DCOL, ID_DPICK, ID_ETHERSEL };
+	ID_CFGSEL, ID_CFGNEW, ID_CFGDUP, ID_CFGDEL, ID_USESHARED, ID_ALLDRIVES, ID_SOUND, ID_AHIPICK, ID_DKIND, ID_DCOL, ID_DPICK, ID_ETHERSEL, ID_REPORT };
 
 static Object *app, *win;
 
 /* Fields that a configuration switch has to reload */
-static Object *k_modesw, *k_idle, *k_remote, *k_agent, *k_clip, *k_drop, *s_rom, *s_floppy, *s_shared, *c_memory, *c_sound, *b_ahi, *t_ahi, *t_rom, *l_disks, *b_remove, *b_up, *b_cfgdel, *b_useshared, *b_alldrives;
+static Object *k_modesw, *k_idle, *k_remote, *k_agent, *k_clip, *k_drop, *k_wheel, *k_scale, *s_rom, *s_floppy, *s_shared, *c_memory, *c_sound, *b_ahi, *t_ahi, *t_rom, *l_disks, *b_remove, *b_up, *b_cfgdel, *b_useshared, *b_alldrives;
 static char verdict[120];
 static char shared_path[PATHLEN];
 static struct cfglist cfgs;
@@ -342,14 +343,14 @@ static void sync_buttons(Object *list, Object *b_remove, Object *b_up, int count
 
 static void say(const char *text)
 {
-	char w[1200];
+	static char w[2400];
 	text_wrap(text, w, sizeof(w), 64);
 	MUI_Request(app, win, 0, "Amitosh", "*_OK", "%s", (ULONG)w);
 }
 
 static int confirm(const char *text)
 {
-	char w[1200];
+	static char w[2400];
 	text_wrap(text, w, sizeof(w), 64);
 	return MUI_Request(app, win, 0, "Amitosh", "_Start anyway|*_Cancel", "%s", (ULONG)w) == 1;
 }
@@ -375,6 +376,8 @@ static void reload(const struct settings *s)
 	SetAttrs(k_remote, MUIA_Selected, s->remote != 0, TAG_END);
 	SetAttrs(k_clip, MUIA_Selected, s->clipboard != 0, TAG_END);
 	SetAttrs(k_drop, MUIA_Selected, s->appdrop != 0, TAG_END);
+	SetAttrs(k_wheel, MUIA_Selected, s->wheel != 0, TAG_END);
+	SetAttrs(k_scale, MUIA_Selected, s->scale2x != 0, TAG_END);
 	fill_list(l_disks, s, 0);
 	rom_verdict(s->rom, verdict, sizeof(verdict));
 	SetAttrs(t_rom, MUIA_Text_Contents, (ULONG)verdict, TAG_END);
@@ -392,7 +395,7 @@ int gui_mui(struct settings *s, save_func save)
 	Object *c_size, *t_status, *g_cfg, *b_cfgnew, *b_cfgdup;
 	Object *v_disks, *b_add, *b_new, *b_start, *b_save, *b_quit, *b_assist;
 	Object *p_rom, *p_floppy, *p_shared, *strip, *project, *prefs;
-	Object *pg_mac, *pg_disks, *pg_net, *pg_about, *header, *tabs;
+	Object *pg_mac, *pg_disks, *pg_net, *pg_about, *header, *tabs, *b_report;
 	static char status[300], shown[300], ver[64], tip[1400], shown_tip[1400];
 	ULONG signals = 0, selected = 0;
 	LONG id;
@@ -412,6 +415,8 @@ int gui_mui(struct settings *s, save_func save)
 	project = MUI_NewObject(MUIC_Menu, MUIA_Menu_Title, (ULONG)"Project",
 		MUIA_Family_Child, (ULONG)item("About...", "?", ID_ABOUT),
 		MUIA_Family_Child, (ULONG)item("About MUI...", NULL, ID_ABOUTMUI),
+		MUIA_Family_Child, (ULONG)bar(),
+		MUIA_Family_Child, (ULONG)item("Send report...", "R", ID_REPORT),
 		MUIA_Family_Child, (ULONG)bar(),
 		MUIA_Family_Child, (ULONG)item("Quit", "Q", MUIV_Application_ReturnID_Quit),
 		TAG_END);
@@ -467,11 +472,13 @@ int gui_mui(struct settings *s, save_func save)
 	k_agent = MUI_MakeObject(MUIO_Checkmark, (ULONG)"Mac helper");
 	SetAttrs(k_agent, MUIA_Selected, s->agent != 0, MUIA_CycleChain, 1, MUIA_ControlChar, 'h',
 		MUIA_ShortHelp, (ULONG)"Lets Amitosh Control inside the Mac talk to the Amiga (benchmark, mounting images). The Mac programs still run with it off.", TAG_END);
+	k_scale = check("Small Mac twice as large", s->scale2x, "A window shows a small Mac size (512x342, 640x480) twice as large when that fits the Workbench screen");
 	k_modesw = check("Mode switching", s->modeswitch, "Lets the Monitors control panel change colours and, in a window, the size");
-	k_idle = check("Sleep when idle", s->idlewait, "Gives the CPU back to the Amiga while the Mac has nothing to do. Experimental");
+	k_idle = check("Sleep when idle", s->idlewait, "Gives the CPU back to the Amiga while the Mac has nothing to do. Switch off only to compare speed");
 	k_remote = check("Remote control", s->remote, "Lets programs on the Amiga side control the Mac. Needs the Mac helper channel");
 	k_clip = check("Clipboard", s->clipboard, "Text copied on the Mac can be pasted on the Amiga, and the other way round");
 	k_drop = check("Drop files on the Mac window", s->appdrop, "Icons dropped from Workbench on the Mac window: disk images are mounted, other files are copied to the folder Dropped on the Mac volume Amiga. Window mode only");
+	k_wheel = check("Mouse wheel scrolls Mac windows", s->wheel, "Each step of the mouse wheel clicks a scroll arrow of the active Mac window (Mac OS 7.5 to 8.1 have no wheel support of their own)");
 	t_rom = MUI_NewObject(MUIC_Text, TextFrame,
 		MUIA_Text_Contents, (ULONG)verdict,
 		MUIA_Text_SetMin, FALSE, TAG_END);
@@ -503,6 +510,8 @@ int gui_mui(struct settings *s, save_func save)
 	b_save = button("Sa_ve", 'v', "Remember these settings");
 	b_quit = button("_Quit", 'q', "Leave without starting");
 	b_assist = button("_First-boot assistant...", 'f', "Step-by-step help to set up ROM, disk, display and network");
+	b_report = button("Send report...", 0, "Puts the logs, the settings and a description of this Amiga into "
+		REPORT_ARCHIVE " for a bug report. No ROM, no disk images");
 
 	/* Page 1: Macintosh */
 	pg_mac = MUI_NewObject(MUIC_Group,
@@ -519,8 +528,9 @@ int gui_mui(struct settings *s, save_func save)
 				MUIA_Group_Child, (ULONG)b_dpick,
 				MUIA_Group_Child, (ULONG)t_disp,
 				TAG_END),
+			MUIA_Group_Child, (ULONG)Label1("Small Mac twice as large"), MUIA_Group_Child, (ULONG)left_aligned(k_scale),
 			MUIA_Group_Child, (ULONG)Label1("Mode switching"), MUIA_Group_Child, (ULONG)left_aligned(k_modesw),
-			MUIA_Group_Child, (ULONG)Label1("Sleep when idle (experimental)"), MUIA_Group_Child, (ULONG)left_aligned(k_idle),
+			MUIA_Group_Child, (ULONG)Label1("Sleep when idle"), MUIA_Group_Child, (ULONG)left_aligned(k_idle),
 			TAG_END),
 		MUIA_Group_Child, (ULONG)MUI_NewObject(MUIC_Rectangle, TAG_END),
 		TAG_END);
@@ -568,6 +578,7 @@ int gui_mui(struct settings *s, save_func save)
 			MUIA_Group_Child, (ULONG)Label1("Remote control"), MUIA_Group_Child, (ULONG)left_aligned(k_remote),
 			MUIA_Group_Child, (ULONG)Label1("Clipboard"), MUIA_Group_Child, (ULONG)left_aligned(k_clip),
 			MUIA_Group_Child, (ULONG)Label1("Drop files on the Mac window"), MUIA_Group_Child, (ULONG)left_aligned(k_drop),
+			MUIA_Group_Child, (ULONG)Label1("Mouse wheel scrolls Mac windows"), MUIA_Group_Child, (ULONG)left_aligned(k_wheel),
 			TAG_END),
 		MUIA_Group_Child, (ULONG)MUI_NewObject(MUIC_Rectangle, TAG_END),
 		TAG_END);
@@ -583,6 +594,14 @@ int gui_mui(struct settings *s, save_func save)
 		MUIA_Group_Child, (ULONG)line("by Christian Bauer and others.", "\33c"),
 		MUIA_Group_Child, (ULONG)line(low_memory_ready() ? "Low memory: reserved, ready to run."
 			: "Low memory: not reserved. Run Prepare Amitosh first.", "\33c"),
+		MUIA_Group_Child, (ULONG)MUI_NewObject(MUIC_Rectangle, TAG_END),
+		MUIA_Group_Child, (ULONG)line("Something went wrong? Send report puts the logs and settings", "\33c"),
+		MUIA_Group_Child, (ULONG)line("into " REPORT_ARCHIVE " for an issue on GitHub.", "\33c"),
+		MUIA_Group_Child, (ULONG)MUI_NewObject(MUIC_Group, MUIA_Group_Horiz, TRUE,
+			MUIA_Group_Child, (ULONG)MUI_MakeObject(MUIO_HSpace, 0),
+			MUIA_Group_Child, (ULONG)b_report,
+			MUIA_Group_Child, (ULONG)MUI_MakeObject(MUIO_HSpace, 0),
+			TAG_END),
 		MUIA_Group_Child, (ULONG)MUI_NewObject(MUIC_Rectangle, TAG_END),
 		TAG_END);
 
@@ -655,6 +674,8 @@ int gui_mui(struct settings *s, save_func save)
 		(ULONG)app, 2, MUIM_Application_ReturnID, ID_SAVE);
 	DoMethod(b_assist, MUIM_Notify, MUIA_Pressed, FALSE,
 		(ULONG)app, 2, MUIM_Application_ReturnID, ID_ASSIST);
+	DoMethod(b_report, MUIM_Notify, MUIA_Pressed, FALSE,
+		(ULONG)app, 2, MUIM_Application_ReturnID, ID_REPORT);
 	DoMethod(b_new, MUIM_Notify, MUIA_Pressed, FALSE,
 		(ULONG)app, 2, MUIM_Application_ReturnID, ID_NEWDISK);
 	DoMethod(b_add, MUIM_Notify, MUIA_Pressed, FALSE,
@@ -733,6 +754,10 @@ int gui_mui(struct settings *s, save_func save)
 		s->clipboard = selected != 0;
 		GetAttr(MUIA_Selected, k_drop, &selected);
 		s->appdrop = selected != 0;
+		GetAttr(MUIA_Selected, k_wheel, &selected);
+		s->wheel = selected != 0;
+		GetAttr(MUIA_Selected, k_scale, &selected);
+		s->scale2x = selected != 0;
 
 		/* menu items report their UserData as a return ID */
 		switch (id) {
@@ -741,7 +766,7 @@ int gui_mui(struct settings *s, save_func save)
 				break;
 			case ID_START: {
 				static struct problem list[MAX_PROBLEMS];
-				static char text[1500];
+				static char text[2048];	/* up to MAX_PROBLEMS texts of PROBLEM_LEN */
 				int n = precheck(s, list, MAX_PROBLEMS);
 				if (precheck_hard_count(list, n)) {
 					precheck_text(list, n, 1, text, sizeof(text));
@@ -750,6 +775,7 @@ int gui_mui(struct settings *s, save_func save)
 					precheck_text(list, n, 0, text, sizeof(text));
 					if (confirm(text))
 						result = GUI_START;
+					precheck_confirmed(list, n);	/* the notes shown once were seen */
 				} else
 					result = GUI_START;
 				break;
@@ -892,7 +918,7 @@ int gui_mui(struct settings *s, save_func save)
 					fill_list(l_disks, s, disk_move_up(s, active));
 				break;
 			case ID_ABOUT:
-				say("\033cAmitosh 0.2.1\nMacintosh 68k for AmigaOS 3.x\n\n"
+				say("\033cAmitosh 0.2.4\nMacintosh 68k for AmigaOS 3.x\n\n"
 					"Based on Basilisk II and ShapeShifter\nby Christian Bauer and others.\n"
 					"GNU General Public License.");
 				break;
@@ -906,6 +932,14 @@ int gui_mui(struct settings *s, save_func save)
 			case ID_MUIPREFS:
 				DoMethod(app, MUIM_Application_OpenConfigWindow, 0);
 				break;
+			case ID_REPORT: {
+				static char msg[1200];
+				SetAttrs(app, MUIA_Application_Sleep, TRUE, TAG_END);
+				report_make("the settings window (MUI)", msg, sizeof(msg));
+				SetAttrs(app, MUIA_Application_Sleep, FALSE, TAG_END);
+				say(msg);
+				break;
+			}
 		}
 		if (result < 0 && id) {
 			/* keep the toolbar and the status line in step with the settings */

@@ -8,8 +8,8 @@
     amitoshctl.py bench
 
 Remote control (screenshot, input, diagnostics, and with AmitoshAgent processes and files;
-needs the pref "remote true", except rstatus and diag):
-    amitoshctl.py rstatus | diag [--out folder] | shot --out mac.png | click X Y | key cmd+q
+needs the pref "remote true", except rstatus, diag and report):
+    amitoshctl.py rstatus | diag [--out folder] | report | shot --out mac.png | click X Y | key cmd+q
     amitoshctl.py ui | menu File Quit | ps | ls "Macintosh HD:" | get "HD:file" RAM:file
 (amitoshctl.py --help lists all of them.)
 

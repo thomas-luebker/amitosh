@@ -116,6 +116,7 @@ static bool ready = false;
 static struct stat root_stat;
 #if defined(AMIGA) || defined(__amigaos__)
 extern "C" void hlog(const char *, ...);
+extern "C" void mlog(const char *, ...);
 #endif
 static uint32 our_vcb = 0;		// our VCB while mounted (0 = none)
 static uint32 root_check_ticks = 0;	// Mac Ticks of the last root_mtime_refresh() stat
@@ -151,7 +152,9 @@ static void root_mtime_refresh(void)
 	if (st.st_mtime > root_stat.st_mtime) {
 		root_stat.st_mtime = st.st_mtime;
 #if defined(AMIGA) || defined(__amigaos__)
-		hlog("EXTFS the shared root changed: volume date moved on");
+		// mlog: this also runs in the Mac's 1 Hz interrupt (ExtFSInterrupt), on the Mac's
+		// stack, where the emulation task must not make the DOS calls of hlog
+		mlog("EXTFS the shared root changed: volume date moved on");
 #endif
 	}
 	if (our_vcb)
@@ -431,6 +434,8 @@ static void cstr2pstr(char *dst, const char *src)
 // Convert string (no length byte) to C string, length given separately
 static void strn2cstr(char *dst, const char *src, int size)
 {
+	if (size > 31)		// every caller passes a char[32]; HFS names have at most 31 characters
+		size = 31;
 	while (size--) {
 		char c = *src++;
 		// Note: we are converting Mac '/' characters to host ':' characters here
@@ -573,6 +578,7 @@ void InstallExtFS(void)
 {
 	int num_blocks = 0xffff;	// Fake number of blocks of our drive
 	M68kRegisters r;
+	long xi_install = 0, xi_setinfo = 0;	// results for the log line at the end
 
 	D(bug("InstallExtFS\n"));
 	if (!ready)
@@ -584,6 +590,10 @@ void InstallExtFS(void)
 	D(bug("FSAttr %ld, %08lx\n", (long)r.d[0], (unsigned long)r.a[0]));
 	if ((r.d[0] & 0xffff) || !(r.a[0] & (1 << gestaltHasFileSystemManager))) {
 		printf("WARNING: No FSM present, disabling ExtFS\n");
+#if defined(AMIGA) || defined(__amigaos__)
+		mlog("WARNING EXTFS no File System Manager (Gestalt fs: error %ld, attributes %08lx): no shared volume",
+			(long)(int16)r.d[0], (unsigned long)r.a[0]);
+#endif
 		return;
 	}
 
@@ -593,6 +603,10 @@ void InstallExtFS(void)
 	D(bug("FSMVersion %ld, %08lx\n", (long)r.d[0], (unsigned long)r.a[0]));
 	if ((r.d[0] & 0xffff) || (r.a[0] < 0x0120)) {
 		printf("WARNING: FSM <1.2 found, disabling ExtFS\n");
+#if defined(AMIGA) || defined(__amigaos__)
+		mlog("WARNING EXTFS File System Manager too old (Gestalt fsm: error %ld, version %04lx): no shared volume",
+			(long)(int16)r.d[0], (unsigned long)r.a[0]);
+#endif
 		return;
 	}
 
@@ -601,15 +615,23 @@ void InstallExtFS(void)
 	// Yes, allocate file system stack
 	r.d[0] = STACK_SIZE;
 	Execute68kTrap(0xa71e, &r);		// NewPtrSysClear()
-	if (r.a[0] == 0)
+	if (r.a[0] == 0) {
+#if defined(AMIGA) || defined(__amigaos__)
+		mlog("WARNING EXTFS no system heap memory for the file system stack: no shared volume");
+#endif
 		return;
+	}
 	uint32 fs_stack = r.a[0];
 
 	// Allocate memory for our data structures and 68k code
 	r.d[0] = SIZEOF_fsdat;
 	Execute68kTrap(0xa71e, &r);		// NewPtrSysClear()
-	if (r.a[0] == 0)
+	if (r.a[0] == 0) {
+#if defined(AMIGA) || defined(__amigaos__)
+		mlog("WARNING EXTFS no system heap memory for the file system data: no shared volume");
+#endif
 		return;
+	}
 	fs_data = r.a[0];
 
 	// Set up 68k code fragments
@@ -778,6 +800,14 @@ void InstallExtFS(void)
 	if (p - fs_data != SIZEOF_fsdat)
 		goto fsdat_error;
 
+	// The block is fresh from the Mac's heap and may have held code before: without
+	// this the 68040/68060 can run what its instruction cache still holds for these
+	// addresses instead of the routines above. Seen on a 68060 with Mac OS 8.1: the
+	// File System Manager's InstallFS below never returned, the Finder bombed with
+	// "error type 10" or "CHK error" on a desktop without icons, and whether it
+	// happened depended on where the heap put the block (so on the screen size).
+	FlushCodeCache(Mac2HostAddr(fs_data), SIZEOF_fsdat);
+
 	// Set up drive status
 	WriteMacInt8(fs_data + fsDrvStatus + dsDiskInPlace, 8);	// Fixed disk
 	WriteMacInt8(fs_data + fsDrvStatus + dsInstalled, 1);
@@ -808,6 +838,7 @@ void InstallExtFS(void)
 	r.d[0] = 0;					// InstallFS
 	Execute68kTrap(0xa0ac, &r);	// FSMDispatch()
 	D(bug(" InstallFS() returned %ld\n", (long)r.d[0]));
+	xi_install = (int16)r.d[0];
 
 	// Enable HFS component
 	D(bug(" enabling HFS component\n"));
@@ -818,6 +849,7 @@ void InstallExtFS(void)
 	r.d[0] = 5;					// SetFSInfo
 	Execute68kTrap(0xa0ac, &r);	// FSMDispatch()
 	D(bug(" SetFSInfo() returned %ld\n", (long)r.d[0]));
+	xi_setinfo = (int16)r.d[0];
 
 	// Mount volume
 	D(bug(" mounting volume\n"));
@@ -828,6 +860,12 @@ void InstallExtFS(void)
 	r.d[0] = 0x41;				// PBVolumeMount
 	Execute68kTrap(0xa260, &r);	// HFSDispatch()
 	D(bug(" PBVolumeMount() returned %ld\n", (long)r.d[0]));
+	(void)xi_install; (void)xi_setinfo;
+#if defined(AMIGA) || defined(__amigaos__)
+	mlog("%sEXTFS install: drive %ld, routines at %08lx, InstallFS %ld, SetFSInfo %ld, PBVolumeMount %ld (ioResult %ld), volume %s",
+		((int16)r.d[0] || !our_vcb) ? "WARNING " : "", (long)drive_number, (unsigned long)fs_data, xi_install, xi_setinfo,
+		(long)(int16)r.d[0], (long)(int16)ReadMacInt16(fs_data + fsPB + ioResult), our_vcb ? "mounted" : "NOT mounted");
+#endif
 	return;
 
 fsdat_error:
@@ -840,9 +878,16 @@ fsdat_error:
  *  FS communications function
  */
 
+#if defined(AMIGA) || defined(__amigaos__)
+static void xt_comm(uint16 message, uint32 paramBlock);
+#endif
+
 int16 ExtFSComm(uint16 message, uint32 paramBlock, uint32 globalsPtr)
 {
 	D(bug("ExtFSComm(%ld, %08lx, %08lx)\n", (long)message, paramBlock, globalsPtr));
+#if defined(AMIGA) || defined(__amigaos__)
+	xt_comm(message, paramBlock);
+#endif
 
 	switch (message) {
 		case ffsNopMessage:
@@ -2336,7 +2381,98 @@ static int16 fs_get_wd_info(uint32 pb, uint32 vcb)
 }
 
 // Main dispatch routine
+static int16 ExtFSHFSInner(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsPtr, int16 fsid);
+
+#if defined(AMIGA) || defined(__amigaos__)
+// Amitosh, pref "extfstrace": the last calls the Mac made to the shared volume,
+// kept in memory (no log line per call: there are hundreds at a Finder start)
+// and written out by the remote STATUS as RAM:Amitosh-ExtFS.txt. Shows what the
+// Finder asked for last when it bombs.
+#define XT_N 96
+struct xt_entry { uint32 seq, ticks; uint16 sel; int16 res; uint32 dirid; int16 index; char name[34]; uint8 done; };
+static xt_entry xt_ring[XT_N];
+static uint32 xt_seq = 0;
+static int xt_on = -1;
+
+static uint32 xt_comm_calls = 0, xt_hfs_calls = 0;
+
+// A message to the file system as a whole (identify a disk, give the icon): sel F000 + message
+static void xt_comm(uint16 message, uint32 paramBlock)
+{
+	xt_comm_calls++;
+	if (xt_on < 0)
+		xt_on = PrefsFindInt32("extfstrace") ? 1 : 0;
+	if (!xt_on)
+		return;
+	xt_entry &e = xt_ring[xt_seq % XT_N];
+	e.seq = xt_seq++;
+	e.ticks = ReadMacInt32(0x16a);
+	e.sel = 0xf000 | (message & 0xfff);
+	e.dirid = paramBlock;
+	e.index = 0;
+	e.name[0] = 0;
+	e.res = 0;
+	e.done = 1;
+}
+
+extern "C" int extfs_trace_dump(char *out, int max)
+{
+	int n = 0;
+	out[0] = 0;
+	sprintf(out, "trace %s, mounted %s (VCB %08lx), ready %ld, calls: %lu to the file system, %lu to the volume\n",
+		xt_on > 0 ? "on" : xt_on == 0 ? "off" : "not asked yet", our_vcb ? "yes" : "no", (unsigned long)our_vcb,
+		(long)ready, (unsigned long)xt_comm_calls, (unsigned long)xt_hfs_calls);
+	n = strlen(out);
+	for (uint32 i = xt_seq > XT_N ? xt_seq - XT_N : 0; i < xt_seq && n < max - 120; i++) {
+		const xt_entry &e = xt_ring[i % XT_N];
+		sprintf(out + n, "%lu ticks %lu sel %04lx dir %ld index %ld name \"%s\" -> %s%ld\n",
+			(unsigned long)e.seq, (unsigned long)e.ticks, (unsigned long)e.sel, (long)e.dirid, (long)e.index,
+			e.name, e.done ? "" : "NOT RETURNED ", (long)e.res);
+		n += strlen(out + n);
+	}
+	return n;
+}
+
 int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsPtr, int16 fsid)
+{
+	xt_hfs_calls++;
+	if (xt_on < 0)
+		xt_on = PrefsFindInt32("extfstrace") ? 1 : 0;
+	if (!xt_on)
+		return ExtFSHFSInner(vcb, selectCode, paramBlock, globalsPtr, fsid);
+	xt_entry &e = xt_ring[xt_seq % XT_N];
+	e.seq = xt_seq++;
+	e.ticks = ReadMacInt32(0x16a);
+	e.sel = selectCode;
+	e.dirid = ReadMacInt32(paramBlock + 48);
+	e.index = (int16)ReadMacInt16(paramBlock + 28);
+	e.name[0] = 0;
+	e.done = 0;
+	e.res = 0;
+	uint32 np = ReadMacInt32(paramBlock + 18);
+	if (np && np >= RAMBaseMac && np < RAMBaseMac + RAMSize + 0x100000) {
+		int len = ReadMacInt8(np);
+		if (len > 31)
+			len = 31;
+		for (int i = 0; i < len; i++) {
+			uint8 ch = ReadMacInt8(np + 1 + i);
+			e.name[i] = (ch >= 32 && ch < 127 && ch != '"') ? ch : '?';
+		}
+		e.name[len] = 0;
+	}
+	const int16 res = ExtFSHFSInner(vcb, selectCode, paramBlock, globalsPtr, fsid);
+	e.res = res;
+	e.done = 1;
+	return res;
+}
+#else
+int16 ExtFSHFS(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsPtr, int16 fsid)
+{
+	return ExtFSHFSInner(vcb, selectCode, paramBlock, globalsPtr, fsid);
+}
+#endif
+
+static int16 ExtFSHFSInner(uint32 vcb, uint16 selectCode, uint32 paramBlock, uint32 globalsPtr, int16 fsid)
 {
 	uint16 trapWord = selectCode & 0xf0ff;
 	bool hfs = (selectCode & kHFSMask) != 0;

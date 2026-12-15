@@ -19,15 +19,21 @@ extern "C" {
 #endif
 
 #define MAX_PROBLEMS 10
-#define PROBLEM_LEN 300
+#define PROBLEM_LEN 420
 
 struct problem {
 	int  hard;					/* 1 = cannot start, 0 = warning */
 	char text[PROBLEM_LEN];
+	char note[40];				/* a warning shown once: its key in ENVARC:Amitosh_notes, else "" */
 };
+
+/* The key of the 68060 copyback note */
+#define NOTE_COPYBACK "copyback-68060"
 
 /* All problems found, hard ones first. Returns how many (0 = ready to start) */
 int  precheck(const struct settings *s, struct problem *out, int max);
+/* The user saw the warnings and started anyway: remember the ones shown only once */
+void precheck_confirmed(const struct problem *p, int n);
 /* How many of them are hard */
 int  precheck_hard_count(const struct problem *p, int n);
 /* The texts of the hard (hard = 1) or the soft ones, one blank line apart */

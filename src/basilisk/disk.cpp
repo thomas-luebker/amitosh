@@ -36,6 +36,9 @@ using std::vector;
 #endif
 
 #include "cpu_emulation.h"
+#ifdef AMIGA
+#include "qdaccel_amiga.h"
+#endif
 #include "main.h"
 #include "macos_util.h"
 #include "sys.h"
@@ -418,6 +421,9 @@ int16 DiskControl(uint32 pb, uint32 dce)
 			return noErr;
 
 		case 65: {	// Periodic action (accRun, "insert" disks on startup)
+#ifdef AMIGA
+			QDAccelInstall();	// the System is up: QuickDraw's vectors are final
+#endif
 			mount_mountable_volumes();
 			WriteMacInt16(dce + dCtlFlags, ReadMacInt16(dce + dCtlFlags) & ~0x2000);	// Disable periodic action
 			acc_run_called = true;

@@ -7,8 +7,9 @@
      rx amitosh-ctl.rexx EJECT <handle|path> [FORCE]
      rx amitosh-ctl.rexx REMOTE <verb> [args]     remote control, e.g.
          REMOTE DIAG RAM:Amitosh-Diag    REMOTE SHOT RAM:mac.png    REMOTE PS    REMOTE KEY cmd+q
+         REMOTE REPORT    (Send report: SYS:Amitosh-Report.lha)
        (verbs of the host in capitals, docs/MACAGENT.md; quote arguments with spaces.
-       All but STATUS and DIAG need the pref "remote true".)
+       All but STATUS, DIAG and REPORT need the pref "remote true".)
    No arguments: lists the mounted images and keeps the window open for 8 s (Workbench / dock).
    Called from another ARexx program with a leading QUIET word it prints nothing and
    RETURNs one result line:  OK ... | ERROR code (detail) | UNCONFIRMED ... | TIMEOUT why

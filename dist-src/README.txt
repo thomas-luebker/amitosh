@@ -1,4 +1,4 @@
-Amitosh - Mac OS 7 to 8.1 on AmigaOS 3.x          PREVIEW 0.2.1
+Amitosh - Mac OS 7 to 8.1 on AmigaOS 3.x          PREVIEW 0.2.4
 
 WHAT IT IS
   Runs the Macintosh 68k system natively on your Amiga's CPU (no instruction
@@ -31,58 +31,40 @@ FIRST START
   the first try. "Amitosh Settings (MUI)" and "(GadTools)" change it later.
 
 QUIT
-  Best: Special > Shut Down in the Mac (the Mac saves its disks). Also: the
-  window's close gadget, or Ctrl + Left Alt + Left Shift + Q. These two ask
-  first in a window; on an own screen the hotkey quits at once. Neither lets
-  the Mac save its disks.
+  Best: Special > Shut Down in the Mac (the Mac saves its disks). The
+  window's close gadget and Ctrl + Left Alt + Left Shift + Q ask "Shut down
+  Mac | Quit now | Cancel": "Shut down Mac" is the same as Special > Shut
+  Down; "Quit now" ends at once and does not let the Mac save anything.
+  On an own screen: the hotkey once = Shut down Mac, twice = Quit now.
+  A Mac that hangs with its interrupts off is stopped from outside 3 s
+  after "Quit now" (since 0.2.3).
 
-NEW IN 0.2.1 (tested on an emulated 68060; see TESTGUIDE.txt section 9)
-  - Clipboard: text copied on the Mac (Edit > Copy) can be pasted on the
-    Amiga, and the other way round. Umlauts and line ends are converted.
-    Text only, up to 256 KB. Works in a window and on an own screen.
-  - Drag and drop: drag icons from Workbench onto the Mac window.
-    Disk and CD images are mounted read-only on the Mac desktop. Other files
-    and drawers (up to 2000 files, 64 MB) are copied to the folder "Dropped"
-    in the Mac volume "Amiga" (on the Amiga: Amitosh/Shared/Dropped). The
-    window title shows what happens. Window on Workbench only: Workbench
-    cannot drop icons on an own screen.
-  Both can be switched off in the settings (page "Network & Sound", boxes
-  "Clipboard" and "Drop files on the Mac window").
-  Fixes (tested on an emulated 68040 and 68060, Mac OS 8.0 and 8.1):
-  - No long wait before the Happy Mac (2 s from ROM to System on the 68060).
-  - PRAM is kept: Mac settings survive Restart and Shut Down.
-  - Special > Restart works (was a Sad Mac).
-  - Mac OS 8.1 with its Startup Items no longer resets the whole Amiga.
-  - No more occasional hang or crash early in the boot.
-  - The PPP control panel opens (Mac OS 8.0 and 8.1).
-  - Built-in NAT (ether nat): oversized Mac frames are refused instead of
-    overflowing an Amiga buffer. Netscape ran several minutes without error.
-  - The Finder shows a newly inserted or renamed Amiga drive by itself.
-  - Every HFS partition of a disk image mounts, not only the first.
-  - A colour window too big for the Workbench opens an own screen (untested).
-  - SCSI units 1-7 and floppy units other than 0 can be used.
-  - Quit no longer leaves 128 KB of Amiga memory allocated.
-
-NEW IN 0.2.0
-  - The Mac volume "Amiga" shows ALL Amiga drives, each as a folder.
-  - Mount tab of Amitosh Control: disk images are marked [I] and listed first;
-    double-click one to mount it.
-  - Fix for the freeze on PiStorm (closing the serial port waited forever).
-  - A crash report (Amitosh.crash) can no longer grow huge: 2 MB at most,
-    less on a nearly full disk.
-
-WHERE WE STAND
-  - Our own tests are all on emulated Amigas (68060 and 68040, OS 3.2.3) with
-    Mac OS 7.5.5, 8.0 and 8.1. We have not run it on real hardware ourselves.
-    The 0.2.1 clipboard and drag and drop have run on the emulated 68060 only.
-  - The 68020 version did not reach the Mac desktop on an emulated 68020
-    (0.2.0 neither). Reports from real 68020/68030 machines are welcome.
-  - Mac OS 8.1 still stops at boot while the installer's Startup Items (Mac
-    OS Setup Assistant) are present; move them to "Disabled Startup Items".
-  - From a tester: Mac OS 8.1 reached the desktop on an A1200 PiStorm CM4.
-    Since 0.1.19 it is fast there: 85 to 107 % of ShapeShifter in the
-    tester's benchmark (was 10 to 36 %). A freeze there was found in the log;
-    the fix is in 0.2.0 and is not yet confirmed on that machine.
+NEW IN 0.2.4 (the first release we have run on real Amigas ourselves: an
+A4000 with a 68060, ZZ9000 and AmiGUS, and an A1200 with a 68060 and
+P-Vision; see WHERE WE STAND
+  - Real Amigas we have run 0.2.4 on ourselves:
+    A4000, TF4060 (68060 at 50 MHz), ZZ9000, AmiGUS, AmigaOS 3.2.3,
+    Roadshow: Mac OS 7.5.5 and 8.1, in a window and on own screens, sound
+    through AHI (AmiGUS) and Paula, the built-in network, clipboard, drag
+    and drop, German keyboard, every way to quit.
+    A1200, TF1260 (68060 at 50 MHz), P-Vision: Mac OS 8.0 to the desktop in
+    a window and on an own screen, sound through Paula, clean Shut Down.
+    Not yet there: Mac OS 8.1, AHI, the settings windows.
+  - Speed on the A4000 against ShapeShifter 3.11 (same Mac disk, same ROM,
+    own 800x600 screen with 256 colours): processor, memory and disk 97 to
+    98 %, text and picture copies 91 to 92 %, scrolling 66 %, filled
+    rectangles 52 %. Starting Mac OS 7.5.5 takes 15 s against 11 s.
+  - From a tester, A1200 with PiStorm CM4 / Emu68: Mac OS 8.1 runs, fast
+    since 0.1.19, Internet works (0.2.1). A reset of the Amiga at Mac Shut
+    Down was reported there for 0.2.1; 0.2.2 hardened the quit and logs
+    each step ("QUIT step:" lines in SYS:Amitosh-Host.log). Not confirmed
+    fixed on that machine: please tell us.
+  - Emulated Amigas (FS-UAE 68020/68030/68040, Amigo 68060, AmigaOS 3.2.3):
+    the full release test was last run for 0.2.3, with Mac OS 7.5.5, 8.0
+    and 8.1. The 68020 version reaches the Mac desktop there (7.5.5); it
+    has never run on a real 68020 or 68030.
+  - Not tested by anyone we know of: Vampire / Apollo, real 68040 boards,
+    real 68020/68030 machines. Reports are very welcome.
   - A crash on MiSTer BigMig (Guru 80000004) is unexplained.
 
 THIS IS TEST SOFTWARE
@@ -91,6 +73,12 @@ THIS IS TEST SOFTWARE
   The Mac ROM and Mac OS are NOT included.
 
 PLEASE TEST AND REPORT
+  Something went wrong? "Send report..." (settings window: About page or
+  Project menu; while the Mac runs: Ctrl + Left Alt + Left Shift + R) puts
+  the logs, the settings and a description of your Amiga into
+  SYS:Amitosh-Report.lha (no ROM, no disk images). Attach it to an issue.
+  A Mac that stops for 30 s leaves SYS:Amitosh-Freeze.txt (it is in the
+  report too).
   See TESTGUIDE.txt: the log files, the settings to try, what to send.
   Issues: https://github.com/thomas-luebker/amitosh/issues
   Please never attach a Mac ROM or a Mac OS image.

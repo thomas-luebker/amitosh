@@ -49,6 +49,9 @@ struct pl_stats {
 	unsigned int handler_n, handler_total, handler_max;
 	/* presenter */
 	unsigned int frames, painted, bands, v_total, v_copy, v_convert, v_blit, v_max, v_busy;
+	/* presenter schedule (present_sched.h): bands of the frame at each tick, bands looked at,
+	   due but left for later, ticks with the busy budget, cursor areas that had changed */
+	unsigned int vs_all, vs_looked, vs_deferred, vs_busy, vs_cursor;
 	/* disk */
 	unsigned int reads, writes, d_kb, d_total, d_max;
 };
@@ -193,6 +196,7 @@ static inline void pl_add(struct pl_stats *to, const struct pl_stats *from)
 	PL_ADD(handler_n); PL_ADD(handler_total); PL_MAX(handler_max);
 	PL_ADD(frames); PL_ADD(painted); PL_ADD(bands); PL_ADD(v_total); PL_ADD(v_copy); PL_ADD(v_convert);
 	PL_ADD(v_blit); PL_MAX(v_max); PL_ADD(v_busy);
+	PL_ADD(vs_all); PL_ADD(vs_looked); PL_ADD(vs_deferred); PL_ADD(vs_busy); PL_ADD(vs_cursor);
 	PL_ADD(reads); PL_ADD(writes); PL_ADD(d_kb); PL_ADD(d_total); PL_MAX(d_max);
 #undef PL_ADD
 #undef PL_MAX

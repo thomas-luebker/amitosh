@@ -238,7 +238,8 @@ Amitosh's `VideoMonitors` vector supports several monitors in the generic code b
   calls) every event poll. Used by Clip (section 9) and MacHandler.
 - Idle: Amitosh's `idle_wait()` is an empty stub (`timer_amiga.cpp:145-148`) and the
   `idlewait` pref is never added in `prefs_items.cpp`, so `patch_idle_time()` in
-  `rsrc_patches.cpp:57-82` never installs the patch. That is the likely reason for the 100 %
+  `rsrc_patches.cpp:57-82` never installs the patch. (Old note: implemented since, pref
+  `idlesleep`, on by default from 0.2.2.) That is the likely reason for the 100 %
   CPU on the idle desktop (BACKLOG line 40). ShapeShifter itself does not have an idle
   wait either, so there is nothing to port, only to implement: `Wait()` on a signal that
   `TriggerInterrupt` sets, and add the pref. S.

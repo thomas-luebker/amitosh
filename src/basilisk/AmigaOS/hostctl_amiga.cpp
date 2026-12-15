@@ -32,7 +32,13 @@
 #include "rom_patches.h"
 #include "macos_util.h"
 #include "agent.h"
+#include "appdrop_amiga.h"
+extern "C" void hlog(const char *, ...);	// kprintf.c
 #include "hostctl.h"
+#include "../../amiga/report.h"
+
+extern "C" void audio_status_line(char *out);
+extern "C" int extfs_trace_dump(char *out, int max);	// audio_amiga.cpp
 
 extern void RequestQuit(void);		// main_amiga.cpp
 extern struct Task *MainTask;
@@ -606,6 +612,18 @@ static void build_info(char *out)
 		"amiga_free_chip=%lu\n",
 		(unsigned long)ROMSize, (unsigned long)ROMVersion, (unsigned long)ReadMacInt32(ROMBaseMac), (unsigned long)RAMSize,
 		(unsigned long)SysBase->AttnFlags, (unsigned long)AvailMem(MEMF_FAST), (unsigned long)AvailMem(MEMF_CHIP));
+	audio_status_line(out + strlen(out));
+	{	// pref extfstrace: the last calls to the shared volume
+		static char xt[96 * 130];
+		int n = extfs_trace_dump(xt, sizeof(xt));
+		if (n > 0) {
+			BPTR f = Open((STRPTR)"RAM:Amitosh-ExtFS.txt", MODE_NEWFILE);
+			if (f) {
+				Write(f, xt, n);
+				Close(f);
+			}
+		}
+	}
 }
 
 static void dump_prefs(const prefs_desc *list, char *out, size_t max)
@@ -741,6 +759,13 @@ static void run_line(const char *line)
 		diag(&c);
 		return;
 	}
+	// Send report (SYS:Amitosh-Report.lha), as the button and the hotkey: also only "agent"
+	if (!strcmp(c.verb, "REPORT")) {
+		static char msg[1200];
+		int ok = report_make("remote control (REPORT)", msg, sizeof(msg));
+		reply_id(c.id, ok ? "OK" : "ERR io report not written", msg, strlen(msg));
+		return;
+	}
 	if (!remote_pref) {
 		reply_id(c.id, "ERR remote_off remote control is off: set the pref \"remote true\" and restart Amitosh");
 		return;
@@ -761,6 +786,11 @@ static void run_line(const char *line)
 	} else if (!strcmp(c.verb, "QUITEMU")) {
 		reply_id(c.id, "OK quit requested");
 		RequestQuit();
+	} else if (!strcmp(c.verb, "SHUTMAC")) {
+		// as "Shut down Mac" in the quit requester: Special > Shut Down, then Amitosh quits
+		reply_id(c.id, "OK Mac Shut Down requested");
+		hlog("REMOTE SHUTMAC: asking the Mac for Special > Shut Down");
+		appdrop_request_shutdown();
 	} else if (input_verb(&c) || ui_verb(&c)) {
 		;
 	} else {

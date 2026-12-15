@@ -45,6 +45,11 @@ Following https://github.com/kanjitalk755/macemu (`cd4d1505`, GPL v2 or later):
 are due now expire, and `PrimeTime(0)` continues the delay left in `tmCount`.
 Queueing mouse button changes is that repository's idea too; the code is ours.
 
+QuickDraw acceleration (`src/basilisk/AmigaOS/qdaccel_amiga.cpp`, `include/qdaccel.h`, the `_QDBlt*`
+stubs in `asm_support.asm`) follows ShapeShifter's `MacEmulQDAccel.asm` (ISC, notice above): the BitBlt
+vector at `$1A00`, its caller's frame offsets (transfer mode, pattern, clip rectangle) and the card calls
+used. The code is ours.
+
 The `ltlk` and `ppci -16409` patches (`rsrc_patches.cpp`, `hwpatch.h`) follow
 ShapeShifter's `MacEmulPatches.asm` (ISC, notice above).
 

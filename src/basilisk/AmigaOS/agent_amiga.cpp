@@ -1032,7 +1032,7 @@ void agent_emulop(M68kRegisters *r)
 {
 	if (r->d[0] == AGENT_FN_TASKTIME) {
 		appdrop_tasktime();
-		r->d[0] = 0;
+		r->d[0] = appdrop_take_shutdown();	// 1: the response procedure calls ShutDwnPower
 		return;
 	}
 	if (!enabled) {
@@ -1096,6 +1096,13 @@ void agent_emulop(M68kRegisters *r)
 		case AGENT_FN_PATHS:
 			r->d[0] = fn_paths(r);
 			break;
+		case AGENT_FN_REPORT: {
+			// The presenter starts it (report.c's worker): no disk access here
+			extern volatile int report_requested;	// video_amiga.cpp
+			report_requested = 1;
+			r->d[0] = 0;
+			break;
+		}
 		case AGENT_FN_REQ_POLL:
 		case AGENT_FN_REQ_DATA:
 		case AGENT_FN_REQ_DONE:

@@ -56,6 +56,7 @@ void kprintf(const char *format, ...)
 static char hl_disk[112] = HLOG_DISK;
 static char hl_disk_old[120] = HLOG_DISK_OLD;
 static volatile int hl_force_disk = 0;	/* set around a heartbeat block that goes to disk */
+static volatile int hl_sync = 0;		/* quit: flush the disk's buffers after every disk line */
 static int hl_state = 0;			/* 0 undecided, 1 on, -1 off */
 static char hl_pend[1500];
 static int hl_pend_n = 0;
@@ -76,16 +77,76 @@ static void hl_append(const char *name, const char *text, int n)
 	}
 }
 
+/* The last lines in memory, for the freeze report (SYS:Amitosh-Freeze.txt): it is put together
+   without reading a file. Copied under Forbid: any process may log. */
+#define HL_TAIL 20
+#define HL_TAIL_LEN 320
+static char hl_tail[HL_TAIL][HL_TAIL_LEN];
+static ULONG hl_tail_n = 0;
+
+static void hl_remember(const char *text, int n)
+{
+	char *d;
+	if (n > HL_TAIL_LEN - 1)
+		n = HL_TAIL_LEN - 1;
+	Forbid();
+	d = hl_tail[hl_tail_n % HL_TAIL];
+	memcpy(d, text, n);
+	d[n] = 0;
+	if (n > 0 && d[n - 1] != '\n' && n < HL_TAIL_LEN - 1) {	/* cut: still one line */
+		d[n] = '\n';
+		d[n + 1] = 0;
+	}
+	hl_tail_n++;
+	Permit();
+}
+
+/* The last (up to 20) logged lines, oldest first, as text. No DOS call. Returns the length. */
+int hlog_tail_copy(char *dst, int max)
+{
+	int n = 0;
+	ULONG i, first;
+	if (max <= 0)
+		return 0;
+	Forbid();
+	first = hl_tail_n > HL_TAIL ? hl_tail_n - HL_TAIL : 0;
+	for (i = first; i < hl_tail_n; i++) {
+		const char *s = hl_tail[i % HL_TAIL];
+		while (*s && n < max - 1)
+			dst[n++] = *s++;
+	}
+	Permit();
+	dst[n] = 0;
+	return n;
+}
+
+/* Where the disk copy of the log goes (SYS:Amitosh-Host.log unless ENV:Amitosh-LogFile says otherwise) */
+const char *hlog_disk_name(int old)
+{
+	return old ? hl_disk_old : hl_disk;
+}
+
 static void hl_write(const char *text, int n, int disk)
 {
 	if (!hl_sem_ready) {
 		InitSemaphore(&hl_sem);
 		hl_sem_ready = 1;
 	}
+	hl_remember(text, n);
 	ObtainSemaphore(&hl_sem);
 	hl_append(HLOG_FILE, text, n);
-	if (disk)
+	if (disk) {
 		hl_append(hl_disk, text, n);
+		if (hl_sync) {
+			/* Close() alone can leave the data in the file system's buffers, and
+			   a reset in the next second loses it: the last quit step must be there */
+			struct DevProc *dp = GetDeviceProc((STRPTR)hl_disk, NULL);
+			if (dp) {
+				DoPkt(dp->dvp_Port, ACTION_FLUSH, 0, 0, 0, 0, 0);
+				FreeDeviceProc(dp);
+			}
+		}
+	}
 	ReleaseSemaphore(&hl_sem);
 }
 
@@ -99,6 +160,12 @@ static int hl_for_disk(const char *line)
 void hlog_disk_block(int on)
 {
 	hl_force_disk = on;
+}
+
+/* on: every line that goes to the disk file is flushed to the disk at once (quit steps) */
+void hlog_sync(int on)
+{
+	hl_sync = on;
 }
 
 void hlog(const char *format, ...)
@@ -162,11 +229,26 @@ void mlog(const char *format, ...)
 	Permit();
 }
 
+/* Called by the presenter process and by the main task at the quit, at the same time
+   at times: each line is taken off the queue under Forbid. Before, both could read the
+   same ml_out and both increment it; ml_out then passed ml_in and "ml_out != ml_in" held
+   for 4 billion lines: the 8 queue slots were written to the logs over and over (seen on
+   FS-UAE at a quit, 2026-12-09), the quit stalled and the log files grew without end. */
 void hlog_flush_deferred(void)
 {
-	while (ml_out != ml_in) {
-		hlog("%s", ml_queue[ml_out % ML_LINES]);
+	char line[ML_LEN];
+	for (;;) {
+		Forbid();
+		if ((LONG)(ml_in - ml_out) <= 0) {
+			ml_out = ml_in;
+			Permit();
+			break;
+		}
+		memcpy(line, ml_queue[ml_out % ML_LINES], ML_LEN);
 		ml_out++;
+		Permit();
+		line[ML_LEN - 1] = 0;
+		hlog("%s", line);
 	}
 }
 
@@ -175,7 +257,7 @@ int hlog_deferred_copy(char *dst, int max)
 {
 	int n = 0;
 	ULONG i;
-	for (i = ml_out; i != ml_in; i++) {
+	for (i = ml_out; (LONG)(ml_in - i) > 0 && i - ml_out < ML_LINES; i++) {
 		const char *s = ml_queue[i % ML_LINES];
 		while (*s && n < max - 1)
 			dst[n++] = *s++;

@@ -45,6 +45,7 @@ extern struct Library *P96Base;	// opened in main_amiga.cpp
 #endif
 #include <inline/cybergraphics.h>
 
+#include "keylayout.h"
 #include "sysdeps.h"
 #include "cpu_emulation.h"
 #include "main.h"
@@ -57,8 +58,11 @@ extern "C" void kprintf(const char *, ...);
 #include "video.h"
 #include "agent.h"
 #include "appdrop_amiga.h"
+#include "wheel_amiga.h"
 #include "video_logic.h"
 #include "video_direct.h"
+#include "present_sched.h"
+#include "qdaccel_amiga.h"
 #include <proto/timer.h>
 #include <inline/timer.h>
 
@@ -67,7 +71,8 @@ extern "C" void kprintf(const char *, ...);
 
 extern "C" volatile uint32 FlushCounts[];	// main_amiga.cpp
 extern "C" volatile uint32 FlineMacCount, FlineMacPC;	// main_amiga.cpp, asm_support.asm
-extern "C" volatile uint32 Abs4Count, Abs4Last;		// main_amiga.cpp (abs4_guard.h)
+extern "C" volatile uint32 MacExcCount, MacExcVector, MacExcPC, MacExcAddr;
+extern "C" volatile uint32 *volatile Abs4Data;		// main_amiga.cpp (abs4_guard.h): count, last value
 extern uint32 aline_traps(void);			// main_amiga.cpp
 extern void TickHeartbeat(void);			// main_amiga.cpp
 extern void SuperHeartbeat(void);			// super_amiga.cpp
@@ -76,6 +81,12 @@ extern void SuperHeartbeat(void);			// super_amiga.cpp
 static bool direct_video = false;
 // Presenter work since the last heartbeat
 static ULONG stat_bands, stat_pixels, stat_locked, stat_api, stat_eclocks, stat_frames, stat_efreq;
+// ... and its schedule (present_sched.h): bands in the frame at each tick, looked at, cursor areas changed
+static ULONG stat_all, stat_looked, stat_cursor, stat_busy;
+// changes found by the schedule, and how late at most (ms since the band's last look, sum and max)
+static ULONG stat_found, stat_late_ms, stat_late_max;
+// clicks after which a change was found, and after how many ms (sum, max): menus, buttons, windows
+static ULONG stat_clicks, stat_click_ms, stat_click_max;
 
 
 // Supported video modes
@@ -97,6 +108,8 @@ static struct Process *periodic_proc = NULL;		// Periodic process
 
 extern struct Task *MainTask;				// Pointer to main task (from main_amiga.cpp)
 
+
+extern volatile int KeyLayoutMac;			// main_amiga.cpp: the Mac's keyboard layout (keylayout.h)
 
 // Amiga -> Mac raw keycode translation table
 static const uint8 keycode2mac[0x80] = {
@@ -172,6 +185,16 @@ public:
 	virtual bool needs_timer() { return get_bitmap() != NULL; }	// Needs the 60 Hz refresh tick
 	virtual ULONG extra_idcmp() { return 0; }
 	virtual void check() {}		// presenter process, once per heartbeat
+	// Microseconds to the next refresh tick (the chunky presenter slows down when nothing happens)
+	virtual ULONG tick_us() { return 16667 * frame_skip; }
+	// Input arrived: true if the next tick should come at once (it was slowed down)
+	virtual bool wake() { return false; }
+	// Where the Mac's pixel (0,0) is in the window, and how many Amiga pixels one Mac pixel is
+	virtual int org_x() { return the_win ? the_win->BorderLeft : 0; }
+	virtual int org_y() { return the_win ? the_win->BorderTop : 0; }
+	virtual int scale() { return 1; }
+	// The full screen hotkey: window <-> own screen. Only the chunky presenter can
+	virtual bool toggle_screen(struct MsgPort *port) { return false; }
 public:
 	Amiga_monitor_desc &monitor;	// Associated video monitor
 	const video_mode &mode;		// Video mode handled by the driver
@@ -264,6 +287,10 @@ public:
 	void adopt_mode(struct MsgPort *port);
 	bool needs_timer() { return true; }
 	void redraw() { force = true; }
+	int org_x() { return left; }
+	int org_y() { return top; }
+	int scale() { return zoom; }
+	bool toggle_screen(struct MsgPort *port);
 	// The presenter repaints only what changed, so a window must be told when a
 	// part of it was uncovered
 	ULONG extra_idcmp() { return screen_id ? 0 : IDCMP_REFRESHWINDOW; }
@@ -273,12 +300,34 @@ public:
 
 private:
 	bool open_display(ULONG w, ULONG h, int pos_x, int pos_y, struct Screen **scr, struct Window **win);
+	void swap_display(struct Screen *new_screen, struct Window *new_win, struct MsgPort *port);
+	void place(void);			// left, top and zoom for the_win
+	// One area of the frame (rows y.., columns x0 to x1, at most 16 rows): has it
+	// changed since the shadow copy? If so copy it and show it. "all": show it anyway.
+	bool area(ULONG y, ULONG rows, ULONG x0, ULONG x1, ULONG draw_w, bool all);
+	void paint(ULONG y, ULONG rows, ULONG x0, ULONG x1);	// from the shadow copy
+	void show_zoomed(ULONG y, ULONG rows, ULONG x0, ULONG x1);
+	ULONG cursor_areas(ULONG draw_w, ULONG draw_h);	// around the Mac's mouse, every tick
+	struct ps_sched ps;			// which bands to look at (present_sched.h)
+	ULONG quiet;				// ticks without input, change or mouse movement
+	ULONG last_tick;			// E clock at the last tick (the budget grows with the time passed)
+	ULONG tick_us() { return quiet >= idle_after() ? 2 * 16667 * frame_skip : 16667 * frame_skip; }
+	ULONG idle_after() { return 60 / (frame_skip > 0 ? frame_skip : 1); }	// one second of ticks
+	bool wake() { const bool slow = quiet >= idle_after(); quiet = 0; return slow; }
+	ULONG ps_rows;				// the frame height ps was made for
+	ULONG ps_clicks, ps_keys;		// ADBClicks, ADBKeys seen
+	int mouse_h[3], mouse_v[3];		// the Mac's mouse at this and the last two ticks
+	ULONG eclock_freq;
 	ULONG screen_id;			// 0 = Workbench window
+	int zoom;				// 1, or 2: a small Mac size twice as large in a window (pref scale2x)
+	int win_x, win_y;			// where the Workbench window was before full screen
+	UBYTE *row8;				// one row of colour indexes (zoom with 1 to 4 bits)
 	ULONG win_w, win_h;			// size of the open window (Mac size unless a reopen failed)
 	void visible(ULONG &w, ULONG &h);	// the part of the frame the window can show
 	ULONG max_width;			// widest resolution offered (size of tmp)
 	struct Screen *the_screen;
 	UBYTE *buf, *shadow;
+	bool buf_abs, shadow_abs;		// near_alloc: free with FreeMem
 	ULONG *tmp;
 	ULONG buf_bytes;			// size of buf and shadow: the largest depth offered
 	ULONG width, height;		// size in use by present()
@@ -297,13 +346,14 @@ private:
 
 	// directvideo
 	bool cheap;
-	ULONG phase;			// which rows the change detection looks at
 	ULONG lut[256];			// palette in the card's pixel format
 	int lut_fmt;
 	bool told_fmt;
-	void present_cheap();
 	void show(ULONG y, ULONG rows, ULONG x0, ULONG x1);
 	bool show_locked(ULONG y, ULONG rows, ULONG x0, ULONG x1);
+	bool show_window(ULONG y, ULONG rows, ULONG x0, ULONG x1);
+	void convert_rows(int fmt, UBYTE *dst, ULONG pitch, ULONG y, ULONG rows, ULONG x0, ULONG n);
+	bool told_win;
 };
 
 #ifdef AMITOSH_VIDLOG
@@ -341,6 +391,15 @@ extern void RequestQuit(void);					// main_amiga.cpp: same as Ctrl-C
 extern void ChipListCheck(const char *when);	// main_amiga.cpp
 extern volatile ULONG idle_waiting, idle_sleeps;	// timer_amiga.cpp
 extern volatile ULONG tick_beats;				// main_amiga.cpp
+extern volatile int amiga_quit_request;			// main_amiga.cpp
+extern volatile uint32 agent_irqs;				// agent_amiga.cpp
+#include "../../amiga/report.h"
+#include "macos_util.h"
+extern volatile int freeze_test_spin;			// below; emul_op.cpp spins on it
+#include "../../amiga/report_logic.h"
+extern "C" int hlog_tail_copy(char *dst, int max);	// kprintf.c
+extern "C" const char amitosh_version[];		// main_amiga.cpp
+extern void KeepCodeResident(const char *why);	// main_amiga.cpp
 
 
 
@@ -390,6 +449,7 @@ bool VideoInit(bool classic)
 	}
 
 	direct_video = PrefsFindBool("directvideo");
+	wheel_init();
 
 	// Read frame skip prefs
 	frame_skip = PrefsFindInt32("frameskip");
@@ -440,7 +500,38 @@ bool VideoInit(bool classic)
 				ErrorAlert(STR_NO_P96_MODE_ERR);
 				return false;
 			}
+
+			// Mac OS draws its menu bar, dialogs and the Finder for at least 512x384.
+			// On a smaller own screen it writes past the end of the card's picture:
+			// 8.1 on a 320x240 mode took the A4000's DOS device list with it (2026-12-14).
+			long sw = 0, sh = 0;
+#if HAVE_P96API
+			if (default_display_type == DISPLAY_SCREEN_P96) {
+				sw = p96GetModeIDAttr(screen_mode_id, P96IDA_WIDTH);
+				sh = p96GetModeIDAttr(screen_mode_id, P96IDA_HEIGHT);
+			} else
+#endif
+			{
+				sw = GetCyberIDAttr(CYBRIDATTR_WIDTH, screen_mode_id);
+				sh = GetCyberIDAttr(CYBRIDATTR_HEIGHT, screen_mode_id);
+			}
+			if (sw < 512 || sh < 384) {
+				static char msg[200];
+				sprintf(msg, "The screen mode in the settings is %ld x %ld. The Macintosh needs at least 512 x 384. "
+					"Please choose a larger screen mode on the Macintosh page of the settings.", sw, sh);
+				hlog("ERROR VIDEO screen mode %08lx is %ldx%ld, smaller than 512x384: not started",
+					(long)screen_mode_id, sw, sh);
+				ErrorAlert(msg);
+				return false;
+			}
 		}
+	}
+
+	// The same for a window: nothing smaller than the compact Mac's 512x342
+	if (!classic && default_display_type == DISPLAY_WINDOW && (window_width < 512 || window_height < 342)) {
+		hlog("VIDEO window %ldx%ld is too small for the Mac, using 512x384", (long)window_width, (long)window_height);
+		window_width = 512;
+		window_height = 384;
 	}
 
 	D(bug("default_display_type %ld, window_width %ld, window_height %ld\n", (long)default_display_type, (long)window_width, (long)window_height));
@@ -765,6 +856,12 @@ void VideoExit(void)
 		tab15 = NULL;
 	}
 
+	// A report or freeze report still being written runs our code: wait for it
+	freeze_test_spin = 0;
+	report_state_hook = NULL;
+	if (!report_wait(10))
+		KeepCodeResident("the report worker is still running");
+
 	if (null_pointer) {
 		FreeMem(null_pointer, 12);
 		null_pointer = NULL;
@@ -859,15 +956,74 @@ void VideoInterrupt(void)
  *  Process for window refresh and message handling
  */
 
-#define IDCMP_FLAGS (IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_RAWKEY | IDCMP_CLOSEWINDOW | IDCMP_INACTIVEWINDOW)
+#define IDCMP_FLAGS (IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_RAWKEY | IDCMP_CLOSEWINDOW | IDCMP_INACTIVEWINDOW | wheel_idcmp())
+#ifndef IDCMP_EXTENDEDMOUSE
+#define IDCMP_EXTENDEDMOUSE 0x08000000
+#define IMSGCODE_INTUIWHEELDATA (1 << 15)
+struct IntuiWheelData { UWORD Version; UWORD Reserved; WORD WheelX; WORD WheelY; };
+#endif
+
+// The user's mouse, in Mac coordinates. Held back while the wheel clicks a scroll arrow.
+static void mac_mouse(int x, int y)
+{
+	if (!wheel_mouse(x, y))
+		ADBMouseMoved(x, y);
+}
 
 /*
  *  "Really quit?" for the close gadget and the quit hotkey. A system requester
  *  that the presenter process polls, so the display keeps being refreshed and
  *  the Mac keeps running behind it. It opens on the screen of the Mac window,
  *  Window mode only (see can_ask). Ctrl-C / break does not come through here.
+ *
+ *  Choices: "Shut down Mac" asks the Mac for Special > Shut Down (the Mac quits its
+ *  programs, which ask about unsaved documents; Amitosh quits when the Mac powers
+ *  off, as after a Shut Down from the Mac's menu), "Quit now" quits at once (as
+ *  Ctrl-C, for a Mac that does not respond), "Cancel". If the Mac has not shut
+ *  down after SHUTDOWN_WAIT seconds, a second requester offers "Quit now" again.
+ *  On an own screen (no requester there) the hotkey asks the Mac to shut down,
+ *  and the hotkey once more quits at once.
  */
+#define SHUTDOWN_WAIT 20
+
 static struct Window *quit_req = NULL;
+static int quit_req_kind = 0;			// 0 = quit question, 1 = the Mac has not shut down yet
+static ULONG shutdown_since = 0;		// seconds (CurrentTime) since the Mac was asked, 0 = not asked
+static bool shutdown_told = false;		// own screen: the timeout was logged
+static struct Window *shut_title_win = NULL;	// the window whose title says "shutting down"
+static STRPTR shut_title_old = NULL;
+
+static ULONG now_secs(void)
+{
+	ULONG secs, micros;
+	CurrentTime(&secs, &micros);
+	return secs ? secs : 1;
+}
+
+static void shutdown_title(bool on)
+{
+	if (on && drv && drv->the_win && drv->can_ask()) {
+		if (shut_title_win != drv->the_win) {
+			shut_title_win = drv->the_win;
+			shut_title_old = drv->the_win->Title;
+		}
+		SetWindowTitles(drv->the_win, (CONST_STRPTR)GetString(STR_QUIT_SHUTTING_DOWN), (CONST_STRPTR)~0);
+	} else if (!on && shut_title_win) {
+		if (drv && drv->the_win == shut_title_win)
+			SetWindowTitles(shut_title_win, shut_title_old, (CONST_STRPTR)~0);
+		shut_title_win = NULL;
+	}
+}
+
+static void start_mac_shutdown(void)
+{
+	hlog("PRESENTER Shut down Mac chosen: asking the Mac for Special > Shut Down, Amitosh quits after it "
+		"(Quit now is offered again after %ld s)", (long)SHUTDOWN_WAIT);
+	appdrop_request_shutdown();		// taken at the Mac's next task time
+	shutdown_since = now_secs();
+	shutdown_told = false;
+	shutdown_title(true);
+}
 
 static void quit_requester_close(void)
 {
@@ -885,6 +1041,25 @@ static void quit_requester_close(void)
 	}
 }
 
+static bool quit_requester_build(int kind)
+{
+	static struct EasyStruct es;
+	es.es_StructSize = sizeof(struct EasyStruct);
+	es.es_Flags = 0;
+	es.es_Title = (UBYTE *)GetString(STR_QUIT_REQ_TITLE);
+	es.es_TextFormat = (UBYTE *)GetString(kind ? STR_QUIT_WAIT_TEXT : STR_QUIT_REQ_TEXT);
+	es.es_GadgetFormat = (UBYTE *)GetString(kind ? STR_QUIT_WAIT_GADGETS : STR_QUIT_REQ_GADGETS);
+	struct Window *w = BuildEasyRequestArgs(drv->the_win, &es, 0, NULL);
+	if (w == NULL || w == (struct Window *)1)
+		return false;
+	quit_req = w;
+	quit_req_kind = kind;
+	ClearPointer(drv->the_win);
+	ScreenToFront(w->WScreen);
+	ActivateWindow(w);
+	return true;
+}
+
 static void quit_requester_open(void)
 {
 	// before the requester allocates anything
@@ -896,36 +1071,45 @@ static void quit_requester_open(void)
 		return;
 	}
 	if (!drv->can_ask()) {
-		hlog("PRESENTER own screen, no requester: quitting");
-		RequestQuit();
+		if (shutdown_since) {
+			hlog("PRESENTER own screen, quit hotkey again while the Mac shuts down: quitting now");
+			RequestQuit();
+		} else {
+			hlog("PRESENTER own screen, no requester: the quit hotkey asks the Mac to shut down "
+				"(the hotkey again quits at once)");
+			start_mac_shutdown();
+		}
 		return;
 	}
 	// The releases of the hotkey's keys would go to the requester
 	ADBKeyUp(0x36); ADBKeyUp(0x37); ADBKeyUp(0x38); ADBKeyUp(0x3a);
 	ADBMouseUp(0);
 
-	static struct EasyStruct es = {
-		sizeof(struct EasyStruct), 0,
-		(UBYTE *)"Amitosh",
-		(UBYTE *)"Really quit Amitosh?\n\n"
-			"Unsaved Mac data will be lost.\n"
-			"Use Special > Shut Down in the Mac to save.",
-		(UBYTE *)"Quit|Cancel"
-	};
-	struct Window *w = BuildEasyRequestArgs(drv->the_win, &es, 0, NULL);
-	if (w == NULL || w == (struct Window *)1) {
+	if (!quit_requester_build(0)) {
 		hlog("PRESENTER the quit requester did not open: not quitting");
 		return;
 	}
-	quit_req = w;
-	ClearPointer(drv->the_win);
-	ScreenToFront(w->WScreen);
-	ActivateWindow(w);
 	hlog("PRESENTER asking before quitting");
 }
 
 static void quit_requester_poll(void)
 {
+	// The Mac was asked to shut down and is still running after SHUTDOWN_WAIT seconds
+	if (shutdown_since && !quit_req && now_secs() - shutdown_since >= SHUTDOWN_WAIT) {
+		if (drv->can_ask()) {
+			shutdown_since = now_secs();		// asked again after another wait if "Keep waiting"
+			ADBKeyUp(0x36); ADBKeyUp(0x37); ADBKeyUp(0x38); ADBKeyUp(0x3a);
+			ADBMouseUp(0);
+			if (quit_requester_build(1))
+				hlog("PRESENTER the Mac has not shut down after %ld s: offering Quit now again", (long)SHUTDOWN_WAIT);
+			else
+				hlog("PRESENTER the Mac has not shut down after %ld s (no requester)", (long)SHUTDOWN_WAIT);
+		} else if (!shutdown_told) {
+			shutdown_told = true;
+			hlog("PRESENTER the Mac has not shut down after %ld s: the quit hotkey quits at once", (long)SHUTDOWN_WAIT);
+		}
+	}
+
 	if (quit_req == NULL)
 		return;
 	static unsigned n = 0;
@@ -939,12 +1123,31 @@ static void quit_requester_poll(void)
 	LONG r = SysReqHandler(quit_req, NULL, FALSE);
 	if (r == -2)
 		return;			// nothing chosen yet
+	const int kind = quit_req_kind;
 	quit_requester_close();
-	if (r == 1) {
-		hlog("PRESENTER quit confirmed: asking the emulation task to quit");
-		RequestQuit();
-	} else
-		hlog("PRESENTER quit cancelled");
+	if (kind == 0) {
+		if (r == 1)
+			start_mac_shutdown();
+		else if (r == 2) {
+			hlog("PRESENTER Quit now confirmed: asking the emulation task to quit");
+			RequestQuit();
+		} else
+			hlog("PRESENTER quit cancelled");
+	} else {
+		if (r == 1)
+			hlog("PRESENTER keep waiting for the Mac to shut down");
+		else if (r == 2) {
+			hlog("PRESENTER Quit now while waiting for the Mac to shut down: asking the emulation task to quit");
+			RequestQuit();
+		} else {
+			// the Shut Down was cancelled on the Mac (or the user wants it back): stop waiting
+			const int untaken = appdrop_cancel_shutdown();
+			shutdown_since = 0;
+			shutdown_title(false);
+			hlog("PRESENTER back to the Mac: no longer waiting for it to shut down%s",
+				untaken ? " (the Mac had not taken the request yet, withdrawn)" : "");
+		}
+	}
 }
 
 
@@ -966,6 +1169,32 @@ static void detach_port(struct Window *win, struct MsgPort *port)
 	Permit();
 }
 
+// Raw stack of the last task exception: the interrupted PC is among the values
+// that fall into the Mac ROM or RAM ("code" lists those, in stack order)
+static void exc_guess(ULONG st[48], ULONG code[8], ULONG *pcp, ULONG *excsp)
+{
+	Forbid();
+	memcpy(st, ExcStack, 48 * sizeof(ULONG));
+	*excsp = exc_count;
+	Permit();
+	int n = 0;
+	for (int i = 0; i < 8; i++)
+		code[i] = 0;
+	for (int i = 0; i < 48 && n < 8; i++)
+		if (!(st[i] & 1) && ((st[i] >= ROMBaseMac && st[i] < ROMBaseMac + ROMSize) ||
+				(st[i] >= RAMBaseMac + 0x100 && st[i] < RAMBaseMac + RAMSize)))
+			code[n++] = st[i];
+	// Exec saves PC, then SR, then the registers: the interrupted Mac PC is the
+	// code address followed by a user mode SR (seen so on a 68060 with FPU)
+	ULONG pc = 0;
+	for (int i = 0; i < 47 && !pc; i++)
+		if (!(st[i] & 1) && !((st[i + 1] >> 16) & 0xffe0) &&
+				((st[i] >= ROMBaseMac && st[i] < ROMBaseMac + ROMSize) ||
+				(st[i] >= RAMBaseMac + 0x100 && st[i] < RAMBaseMac + RAMSize)))
+			pc = st[i];
+	*pcp = pc;
+}
+
 // One heartbeat block of the tester log: every 3 s into RAM:, every 30 s also to
 // the disk file, and at once when the Mac's tick counter stops.
 static void heartbeat_task(void)
@@ -985,34 +1214,15 @@ static void heartbeat_task(void)
 		(ULONG)EmulatedSR, (ULONG)InterruptFlags);
 	hlog("HEARTBEAT emul: last op %04lx, ops %lu, doing %s, offset %08lx%08lx, mark %lu",
 		(ULONG)emul_op_last, (ULONG)emul_op_count, op ? word : "-", hi, lo, seq);
-	// Raw stack of the last task exception: the interrupted PC is among the values
-	// that fall into the Mac ROM or RAM ("code" lists those, in stack order)
-	ULONG st[48], code[8];
-	Forbid();
-	memcpy(st, ExcStack, sizeof(st));
-	const ULONG excs = exc_count;
-	Permit();
-	int n = 0;
-	for (int i = 0; i < 8; i++)
-		code[i] = 0;
-	for (int i = 0; i < 48 && n < 8; i++)
-		if (!(st[i] & 1) && ((st[i] >= ROMBaseMac && st[i] < ROMBaseMac + ROMSize) ||
-				(st[i] >= RAMBaseMac + 0x100 && st[i] < RAMBaseMac + RAMSize)))
-			code[n++] = st[i];
-	// Exec saves PC, then SR, then the registers: the interrupted Mac PC is the
-	// code address followed by a user mode SR (seen so on a 68060 with FPU)
-	ULONG pc = 0;
-	for (int i = 0; i < 47 && !pc; i++)
-		if (!(st[i] & 1) && !((st[i + 1] >> 16) & 0xffe0) &&
-				((st[i] >= ROMBaseMac && st[i] < ROMBaseMac + ROMSize) ||
-				(st[i] >= RAMBaseMac + 0x100 && st[i] < RAMBaseMac + RAMSize)))
-			pc = st[i];
+	ULONG st[48], code[8], pc, excs;
+	exc_guess(st, code, &pc, &excs);
 	hlog("HEARTBEAT exc: mac pc %08lx (guess), %lu exceptions, in_emulop %lu, rom %08lx, ram %08lx, code %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx",
 		pc, excs, (ULONG)in_emulop, (ULONG)ROMBaseMac, (ULONG)RAMBaseMac,
 		code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
-	if (Abs4Count)			// Mac OS 8.1 Setup Assistant: was a Guru 80000004 and an Amiga reboot
+	volatile uint32 *a4 = Abs4Data;
+	if (a4 && a4[0])		// Mac OS 8.1 Setup Assistant: was a Guru 80000004 and an Amiga reboot
 		hlog("HEARTBEAT abs4: the Mac overwrote address 4 (ExecBase) %lu times, last value %lx, put back",
-			(ULONG)Abs4Count, (ULONG)Abs4Last);
+			(ULONG)a4[0], (ULONG)a4[1]);
 	if (FlineMacCount) {	// a Sad Mac 0000000F/0000000A starts here
 		const ULONG fpc = FlineMacPC;
 		const bool rom = fpc >= ROMBaseMac && fpc < ROMBaseMac + ROMSize;
@@ -1020,9 +1230,365 @@ static void heartbeat_task(void)
 			(ULONG)FlineMacCount, fpc, rom ? "rom" : "ram", rom ? fpc - ROMBaseMac : fpc - RAMBaseMac,
 			(fpc >= RAMBaseMac && fpc < ROMBaseMac + ROMSize && !(fpc & 1)) ? (ULONG)*(const uint16 *)fpc : 0UL);
 	}
+	// Mac address 0 changed. Once at every start is normal: the ROM patch at $CCAA
+	// (rom_patches.cpp) makes the long at 0 a fake master pointer to ScratchMem, so a
+	// NIL handle writes there and not into the ROM. Anything else is logged (a jump
+	// to 0 runs what is stored there).
+	extern uint8 *ScratchMem;
+	if (ZeroWatch.n > 1 || (ZeroWatch.n == 1 && ZeroWatch.e[0].value != (ULONG)ScratchMem)) {
+		const ULONG n = ZeroWatch.n < ZERO_WATCH_MAX ? ZeroWatch.n : ZERO_WATCH_MAX;
+		hlog("HEARTBEAT zero: Mac address 0 changed %lu times, now %08lx (ScratchMem %08lx)", (ULONG)ZeroWatch.n,
+			*(volatile ULONG *)0, (ULONG)ScratchMem);
+		for (ULONG i = 0; i < n; i++) {
+			const ZeroWatchEntry &e = ZeroWatch.e[i];
+			hlog("HEARTBEAT zero %lu: %08lx -> %08lx %s EmulOp %04lx (pc %08lx)%s, previous EmulOp %04lx (pc %08lx), op #%lu, Mac ticks %lu",
+				i, e.old, e.value, e.inside ? "inside" : "before", e.opcode & 0xffff, e.pc,
+				e.inside ? "" : ", i.e. Mac code after", e.prev_opcode & 0xffff, e.prev_pc, e.ops, e.ticks);
+		}
+	}
+#ifdef AMITOSH_LOWWATCH
+	{
+		const volatile UBYTE *lw = (const volatile UBYTE *)0x2000;
+		ULONG n = 0, lo = 0, hi = 0;
+		for (ULONG i = 0; i < 0x2000; i++)
+			if (lw[i] != 0xa5) {
+				if (!n) lo = i;
+				hi = i;
+				n++;
+			}
+		hlog("HEARTBEAT lowwatch: %lu bytes of $2000-$3FFF changed, first $%04lx last $%04lx", n, lo + 0x2000, hi + 0x2000);
+		ULONG runs = 0;
+		for (ULONG i = 0; i < 0x2000 && runs < 12; ) {
+			if (lw[i] == 0xa5) { i++; continue; }
+			ULONG j = i;
+			while (j < 0x2000 && lw[j] != 0xa5) j++;
+			hlog("HEARTBEAT lowwatch run $%04lx-$%04lx: %02lx %02lx %02lx %02lx", i + 0x2000, j - 1 + 0x2000,
+				(ULONG)lw[i], (ULONG)lw[i+1], (ULONG)lw[i+2], (ULONG)lw[i+3]);
+			runs++;
+			i = j;
+		}
+	}
+#endif
+	if (MacExcCount) {	// "error type 4/5/6": zero divide, CHK, TRAPV in Mac code
+		const ULONG a = MacExcAddr;
+		const bool rom = a >= ROMBaseMac && a < ROMBaseMac + ROMSize;
+		const bool mac = a >= RAMBaseMac && a < ROMBaseMac + ROMSize && !(a & 1);
+		hlog("HEARTBEAT macexc: %lu zero divide/CHK/TRAPV passed to the Mac, last vector %lu at %08lx (%s %08lx), next pc %08lx, code %08lx %08lx",
+			(ULONG)MacExcCount, (ULONG)MacExcVector, a, rom ? "rom" : "ram", rom ? a - ROMBaseMac : a - RAMBaseMac,
+			(ULONG)MacExcPC, mac ? *(const ULONG *)a : 0UL, mac ? *(const ULONG *)(a + 4) : 0UL);
+	}
 	for (int i = 0; i < 48; i += 12)
 		hlog("HEARTBEAT stack %02ld: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx", (long)i,
 			st[i], st[i+1], st[i+2], st[i+3], st[i+4], st[i+5], st[i+6], st[i+7], st[i+8], st[i+9], st[i+10], st[i+11]);
+}
+
+/*
+ *  Send report (hotkey Ctrl + Left Alt + Left Shift + R, the Send report button of
+ *  Amitosh Control in the Mac, report.c) and the freeze report (SYS:Amitosh-Freeze.txt).
+ *  Both are written by report.c's worker process: the presenter only formats
+ *  text and never waits for a disk.
+ */
+volatile int report_requested = 0;		// set by Amitosh Control (host function 21), any context
+volatile int freeze_test_spin = 0;		// pref freezetest: the Mac's 60 Hz interrupt spins while set (emul_op.cpp)
+extern volatile int hang_test_go;		// pref hangtest (main_amiga.cpp)
+extern void QuitWatch(void);			// main_amiga.cpp: forced quit, about once a second
+extern void TickWatch(void);			// main_amiga.cpp: a stalled 60 Hz process is woken
+
+static struct Window *info_req = NULL;	// "the report is in ..." (window mode)
+static char info_text[1300];
+static struct freeze_watch fwatch;		// survives the presenter's restart at a mode switch
+static bool fwatch_ready = false;
+static ULONG fwatch_last = 0;			// DateStamp ticks of the last look
+static bool freeze_pending = false;		// a freeze report waits for the worker
+static ULONG ftest_start = 0, ftest_until = 0;	// pref freezetest: when the spin starts / ends
+static bool ftest_done = false;
+
+// Bounded RawDoFmt into a buffer (fmt_check: fz_add)
+struct fz_buf { char *p; int n, max; };
+static void fz_add(fz_buf *b, const char *fmt, ...)
+{
+	static const UWORD put[] = { 0x16c0, 0x4e75 };	// move.b d0,(a3)+ ; rts
+	char line[400];
+	va_list a;
+	va_start(a, fmt);
+	RawDoFmt((CONST_STRPTR)fmt, (APTR)a, (void (*)())put, line);
+	va_end(a);
+	line[sizeof(line) - 1] = 0;
+	int n = strlen(line);
+	if (b->n + n > b->max - 1)
+		n = b->max - 1 - b->n;
+	if (n > 0) {
+		memcpy(b->p + b->n, line, n);
+		b->n += n;
+		b->p[b->n] = 0;
+	}
+}
+
+static ULONG ds_now(void)		// 1/50 s
+{
+	struct DateStamp ds;
+	DateStamp(&ds);
+	return (ULONG)ds.ds_Days * 4320000UL + (ULONG)ds.ds_Minute * 3000UL + (ULONG)ds.ds_Tick;
+}
+
+// The emulation's state in a few lines: machine.txt of the report, and the freeze report
+static void emul_state(fz_buf *b)
+{
+	ULONG state, sigwait, sigrecvd, op, seq;
+	BYTE pri;
+	Forbid();
+	state = MainTask->tc_State;
+	sigwait = MainTask->tc_SigWait;
+	sigrecvd = MainTask->tc_SigRecvd;
+	pri = MainTask->tc_Node.ln_Pri;
+	op = cur_op; seq = cur_op_seq;
+	Permit();
+	char word[5];
+	word[0] = op >> 24; word[1] = op >> 16; word[2] = op >> 8; word[3] = op; word[4] = 0;
+	fz_add(b, "  Mac Ticks %lu, EmulOps %lu, last EmulOp %04lx, doing %s (mark %lu), in EmulOp %lu\n",
+		(ULONG)ReadMacInt32(0x16a), (ULONG)emul_op_count, (ULONG)emul_op_last & 0xffff, op ? word : "-", seq,
+		(ULONG)in_emulop);
+	fz_add(b, "  emulation task: state %ld (2 run, 3 ready, 4 wait), pri %ld, sigwait %08lx, sigrecvd %08lx, idle sleeping %s\n",
+		(long)state, (long)pri, sigwait, sigrecvd, idle_waiting ? "yes" : "no");
+	fz_add(b, "  Mac SR %04lx (interrupt mask %ld), InterruptFlags %08lx, Amiga 60 Hz ticks %lu, Mac interrupts %lu\n",
+		(ULONG)EmulatedSR, (long)((EmulatedSR >> 8) & 7), (ULONG)InterruptFlags, (ULONG)tick_beats, (ULONG)agent_irqs);
+	ULONG st[48], code[8], pc, excs;
+	exc_guess(st, code, &pc, &excs);
+	fz_add(b, "  mac pc %08lx (guess), %lu task exceptions, rom %08lx+%lx, ram %08lx+%lx\n",
+		pc, excs, (ULONG)ROMBaseMac, (ULONG)ROMSize, (ULONG)RAMBaseMac, (ULONG)RAMSize);
+	fz_add(b, "  code addresses on the stack: %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n",
+		code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
+	if (drv) {
+		const video_mode &m = drv->monitor.get_current_mode();
+		fz_add(b, "  display: %s, %ldx%ld, depth code %ld\n", drv->can_ask() ? "window" : "own screen",
+			(long)m.x, (long)m.y, (long)m.depth);
+	}
+	fz_add(b, "  freezes reported in this run: %lu\n", fwatch.count);
+}
+
+static int report_state(char *out, int max)
+{
+	fz_buf b = { out, 0, max };
+	out[0] = 0;
+	emul_state(&b);
+	return b.n;
+}
+
+#define FZ_TASKS 40
+struct fz_task { char name[28]; BYTE pri; UBYTE state; ULONG sigwait; };
+static fz_task fz_tasks[FZ_TASKS];
+
+static int copy_tasks(void)
+{
+	int n = 0;
+	Disable();		// the task lists change in interrupts (Signal): a short Disable for the copy
+	struct List *lists[2] = { &SysBase->TaskReady, &SysBase->TaskWait };
+	struct Task *me = SysBase->ThisTask;
+	strncpy(fz_tasks[n].name, me->tc_Node.ln_Name ? me->tc_Node.ln_Name : "?", 27);
+	fz_tasks[n].name[27] = 0;
+	fz_tasks[n].pri = me->tc_Node.ln_Pri;
+	fz_tasks[n].state = me->tc_State;
+	fz_tasks[n].sigwait = me->tc_SigWait;
+	n++;
+	for (int l = 0; l < 2; l++)
+		for (struct Node *nd = lists[l]->lh_Head; nd->ln_Succ && n < FZ_TASKS; nd = nd->ln_Succ) {
+			struct Task *t = (struct Task *)nd;
+			strncpy(fz_tasks[n].name, nd->ln_Name ? nd->ln_Name : "?", 27);
+			fz_tasks[n].name[27] = 0;
+			fz_tasks[n].pri = nd->ln_Pri;
+			fz_tasks[n].state = t->tc_State;
+			fz_tasks[n].sigwait = t->tc_SigWait;
+			n++;
+		}
+	Enable();
+	return n;
+}
+
+static void freeze_report(ULONG stalled_secs)
+{
+	static char text[8192];
+	fz_buf b = { text, 0, sizeof(text) };
+	text[0] = 0;
+	struct DateStamp ds;
+	DateStamp(&ds);
+	const ULONG ops_moved = emul_op_count - fwatch.ops_since;
+	fz_add(&b, "Amitosh freeze report\n=====================\n");
+	fz_add(&b, "Amitosh %s. Amiga time: day %ld, %02ld:%02ld:%02ld (DateStamp)\n\n", amitosh_version,
+		(long)ds.ds_Days, (long)(ds.ds_Minute / 60), (long)(ds.ds_Minute % 60), (long)(ds.ds_Tick / 50));
+	fz_add(&b, "The Mac has made no progress for %lu s: its Ticks counter stands still.\n", stalled_secs);
+	// a few: the EmulOp that is hanging was counted when it began, and one or two around it
+	fz_add(&b, ops_moved > 8 ? "EmulOps went on during the stall (+%lu): Mac code still runs, probably with interrupts masked.\n" :
+		"No EmulOp finished during the stall (+%lu): the emulation task is stuck in one host call (in EmulOp %lu deep), "
+		"or the Mac loops with interrupts masked without calling the host.\n",
+		ops_moved, (ULONG)in_emulop);
+	fz_add(&b, "Please send this file (and SYS:Amitosh-Host.log) with Send report or as an issue at\n" REPORT_ISSUES "\n\n");
+	fz_add(&b, "State (as the HEARTBEAT lines of the host log):\n");
+	emul_state(&b);
+	int n = copy_tasks();
+	fz_add(&b, "\nTasks (name, priority, state 2 run / 3 ready / 4 wait, signals waited for):\n");
+	for (int i = 0; i < n; i++)
+		fz_add(&b, "  %-27s %4ld  %ld  %08lx\n", fz_tasks[i].name, (long)fz_tasks[i].pri,
+			(long)fz_tasks[i].state, fz_tasks[i].sigwait);
+	fz_add(&b, "\nLast log lines (oldest first):\n");
+	if (b.n < b.max - 1)
+		b.n += hlog_tail_copy(b.p + b.n, b.max - b.n);
+	freeze_pending = !freeze_write_start(text, b.n);
+	if (freeze_pending)
+		hlog("WARNING FREEZE the report worker is busy: the freeze report is written when it is free");
+}
+
+static void info_requester_close(void)
+{
+	if (!info_req)
+		return;
+	FreeSysRequest(info_req);
+	info_req = NULL;
+	if (drv && drv->the_win) {
+		drv->redraw();
+		if (drv->monitor.display_type == DISPLAY_SCREEN_CGFX || drv->monitor.display_type == DISPLAY_SCREEN_P96)
+			SetPointer(drv->the_win, null_pointer, 1, 16, 0, 0);
+		current_pointer = (UWORD *)-1;
+		ActivateWindow(drv->the_win);
+	}
+}
+
+static void info_requester_open(const char *text)
+{
+	static struct EasyStruct es;
+	static APTR args[1];
+	info_requester_close();
+	strncpy(info_text, text, sizeof(info_text) - 1);
+	info_text[sizeof(info_text) - 1] = 0;
+	es.es_StructSize = sizeof(struct EasyStruct);
+	es.es_Flags = 0;
+	es.es_Title = (UBYTE *)"Amitosh report";
+	es.es_TextFormat = (UBYTE *)"%s";
+	es.es_GadgetFormat = (UBYTE *)"OK";
+	args[0] = info_text;
+	ADBKeyUp(0x36); ADBKeyUp(0x37); ADBKeyUp(0x38); ADBKeyUp(0x3a);
+	ADBMouseUp(0);
+	struct Window *w = BuildEasyRequestArgs(drv->the_win, &es, 0, args);
+	if (w == NULL || w == (struct Window *)1)
+		return;
+	info_req = w;
+	ClearPointer(drv->the_win);
+	ScreenToFront(w->WScreen);
+	ActivateWindow(w);
+}
+
+static void info_requester_poll(void)
+{
+	if (!info_req)
+		return;
+	struct MsgPort *rp = info_req->UserPort;
+	if (rp && rp->mp_MsgList.lh_Head->ln_Succ == NULL)
+		return;
+	if (SysReqHandler(info_req, NULL, FALSE) != -2)
+		info_requester_close();
+}
+
+static void report_ask(const char *why)
+{
+	if (report_start(why))
+		hlog("PRESENTER Send report (%s): the report is being made in the background", why);
+	else {
+		hlog("PRESENTER Send report (%s): a report is being made already", why);
+		DisplayBeep(drv && drv->the_win ? drv->the_win->WScreen : NULL);
+	}
+}
+
+// Once per timer tick of the presenter: report requests, results, the freeze watch
+static void report_tick(void)
+{
+	static char msg[1200];
+	report_state_hook = report_state;
+	BootWatch();
+	if (report_requested) {
+		report_requested = 0;
+		report_ask("Amitosh Control in the Mac");
+	}
+	if (report_result(msg, sizeof(msg))) {
+		if (drv && drv->the_win && drv->can_ask() && !quit_req)
+			info_requester_open(msg);
+		else {
+			hlog("PRESENTER the report is ready (own screen: no requester here)");
+			DisplayBeep(drv && drv->the_win ? drv->the_win->WScreen : NULL);
+		}
+	}
+
+	const ULONG now = ds_now();
+	if (fwatch_ready && now - fwatch_last < FREEZE_HZ)
+		return;
+	fwatch_last = now;
+	QuitWatch();
+	TickWatch();
+	if (!fwatch_ready) {
+		freeze_init(&fwatch);
+		fwatch_ready = true;
+		const int32 t = PrefsFindInt32("freezetest");
+		if (t > 0) {
+			hlog("WARNING FREEZE pref freezetest %ld: the Mac will be stopped for %ld s, %ld s after it started",
+				(long)t, (long)(FREEZE_SECS + 15), (long)t);
+			ftest_start = (ULONG)t;
+		}
+	}
+
+	// pref hangtest: hang the Mac for good (main_amiga.cpp IllInstrHandler), once
+	{
+		static LONG htest = 0;
+		static ULONG hstarted = 0;
+		static bool hread = false;
+		if (!hread) {
+			hread = true;
+			htest = PrefsFindInt32("hangtest");
+			if (htest)
+				hlog("WARNING FREEZE pref hangtest %ld: the Mac will hang for good %ld s after it started "
+					"(%s, interrupts off)", (long)htest, (long)(htest < 0 ? -htest : htest),
+					htest < 0 ? "plain loop" : "privileged-instruction loop");
+		}
+		static bool hdone = false;
+		if (htest && !hdone && HasMacStarted()) {
+			if (!hstarted)
+				hstarted = now;
+			if (now - hstarted >= (ULONG)(htest < 0 ? -htest : htest) * FREEZE_HZ) {
+				hlog("WARNING FREEZE hangtest: hanging the Mac now");
+				hang_test_go = htest < 0 ? -1 : 1;
+				hdone = true;
+			}
+		}
+	}
+
+	// pref freezetest: stop the Mac's 60 Hz interrupt for FREEZE_SECS + 15 seconds, once
+	if (ftest_start && !ftest_done && HasMacStarted()) {
+		static ULONG started = 0;
+		if (!started)
+			started = now;
+		if (!freeze_test_spin && now - started >= ftest_start * FREEZE_HZ) {
+			hlog("WARNING FREEZE freezetest: stopping the Mac now");
+			ftest_until = now + (FREEZE_SECS + 15) * FREEZE_HZ;
+			freeze_test_spin = 1;
+		} else if (freeze_test_spin && ((LONG)(now - ftest_until) >= 0 || amiga_quit_request)) {
+			freeze_test_spin = 0;
+			ftest_done = true;
+			hlog("WARNING FREEZE freezetest: letting the Mac run again");
+		}
+	}
+
+	const bool running = HasMacStarted() && !amiga_quit_request && !shutdown_since;
+	const int r = freeze_step(&fwatch, now, ReadMacInt32(0x16a), emul_op_count, running);
+	if (r == FREEZE_NEW) {
+		const ULONG secs = (now - fwatch.since) / FREEZE_HZ;
+		freeze_report(secs);		// first: its last log lines are the ones before the freeze was seen
+		hlog("WARNING FREEZE the Mac has made no progress for %lu s (Ticks %lu, EmulOps +%lu): writing %s",
+			secs, (ULONG)ReadMacInt32(0x16a), (ULONG)(emul_op_count - fwatch.ops_since), FREEZE_FILE);
+		hlog_disk_block(1);
+		heartbeat_task();
+		hlog_disk_block(0);
+	} else if (r == FREEZE_OVER) {
+		freeze_pending = false;
+		hlog("WARNING FREEZE over: the Mac runs again after %lu s", fwatch.stalled_for / FREEZE_HZ);
+	} else if (freeze_pending && fwatch.reported)
+		freeze_report((now - fwatch.since) / FREEZE_HZ);
 }
 
 static __saveds void periodic_func(void)
@@ -1056,8 +1622,11 @@ static __saveds void periodic_func(void)
 	appdrop_sync(drv->the_win);
 
 	STEP(31);
-	// Start 60Hz timer for window refresh
-	if (drv->needs_timer()) {
+	// Start 60Hz timer for window refresh. A display the Mac draws into directly
+	// needs no refresh, but gets a 1 s tick: the freeze watch, Send report and the
+	// deferred log lines run on it (report_tick)
+	const bool tick_only = !drv->needs_timer();
+	{
 		timer_port = CreateMsgPort();
 		if (timer_port) {
 			timer_io = (struct timerequest *)CreateIORequest(timer_port, sizeof(struct timerequest));
@@ -1065,13 +1634,33 @@ static __saveds void periodic_func(void)
 				if (!OpenDevice((UBYTE *) TIMERNAME, UNIT_MICROHZ, (struct IORequest *)timer_io, 0)) {
 					timer_mask = 1 << timer_port->mp_SigBit;
 					timer_io->tr_node.io_Command = TR_ADDREQUEST;
-					timer_io->tr_time.tv_secs = 0;
-					timer_io->tr_time.tv_micro = 16667 * frame_skip;
+					timer_io->tr_time.tv_secs = tick_only ? 1 : 0;
+					timer_io->tr_time.tv_micro = tick_only ? 0 : 16667 * frame_skip;
 					SendIO((struct IORequest *)timer_io);
 				}
 			}
 		}
 	}
+
+	// Watchdog on UNIT_VBLANK, once a second. Seen on FS-UAE (2026-12-09): UNIT_MICROHZ
+	// stopped answering, for this process and the 60 Hz process at once, until some
+	// other program sent a new MICROHZ request. The Mac then hangs without interrupts,
+	// and the freeze watch, which runs on the refresh tick, saw nothing. The watchdog
+	// runs the freeze watch on its own and sends an overdue refresh request again.
+	struct MsgPort *wd_port = CreateMsgPort();
+	struct timerequest *wd_io = NULL;
+	ULONG wd_mask = 0;
+	if (wd_port && (wd_io = (struct timerequest *)CreateIORequest(wd_port, sizeof(struct timerequest))) != NULL &&
+			!OpenDevice((UBYTE *)TIMERNAME, UNIT_VBLANK, (struct IORequest *)wd_io, 0)) {
+		wd_mask = 1L << wd_port->mp_SigBit;
+		wd_io->tr_node.io_Command = TR_ADDREQUEST;
+		wd_io->tr_time.tv_secs = 1;
+		wd_io->tr_time.tv_micro = 0;
+		SendIO((struct IORequest *)wd_io);
+	}
+	ULONG timer_back = ds_now();	// when the refresh timer last answered (1/50 s)
+	const ULONG video_start = timer_back;
+	int32 stall_test = PrefsFindInt32("timerstalltest");
 
 	D(bug("periodic_func/%ld: \n", __LINE__));
 
@@ -1096,10 +1685,11 @@ static __saveds void periodic_func(void)
 			prof_video_busy(prof_now() - woke);
 		if (poll) {
 			Delay(2);
-			sig = SetSignal(0, win_mask | app_mask | SIGBREAKF_CTRL_C) & (win_mask | app_mask | SIGBREAKF_CTRL_C);
+			sig = SetSignal(0, win_mask | app_mask | wd_mask | SIGBREAKF_CTRL_C) & (win_mask | app_mask | wd_mask | SIGBREAKF_CTRL_C);
 		} else
-			sig = Wait(win_mask | timer_mask | app_mask | SIGBREAKF_CTRL_C |
-				(quit_req && quit_req->UserPort ? 1L << quit_req->UserPort->mp_SigBit : 0));
+			sig = Wait(win_mask | timer_mask | app_mask | wd_mask | SIGBREAKF_CTRL_C |
+				(quit_req && quit_req->UserPort ? 1L << quit_req->UserPort->mp_SigBit : 0) |
+				(info_req && info_req->UserPort ? 1L << info_req->UserPort->mp_SigBit : 0));
 
 		woke = prof_now();
 
@@ -1107,10 +1697,65 @@ static __saveds void periodic_func(void)
 			break;
 
 		quit_requester_poll();
-	
+		info_requester_poll();
+
+		if (sig & timer_mask) {
+			timer_back = ds_now();
+			// take the reply off the port before the request is sent again
+			while (GetMsg(timer_port))
+				;
+		}
+		if (sig & wd_mask) {
+			while (GetMsg(wd_port))
+				;
+			wd_io->tr_node.io_Command = TR_ADDREQUEST;
+			wd_io->tr_time.tv_secs = 1;
+			wd_io->tr_time.tv_micro = 0;
+			SendIO((struct IORequest *)wd_io);
+			const ULONG now = ds_now();
+			if (timer_mask && now - timer_back > 3 * FREEZE_HZ) {
+				hlog("WARNING PRESENTER timer.device (UNIT_MICROHZ) has not answered for %ld s: asking again",
+					(long)((now - timer_back) / FREEZE_HZ));
+				timer_back = now;
+				// The abort replies at once; if it is back already, the signal went
+				// missing. Either way the refresh branch (next round) sends a new request
+				if (!CheckIO((struct IORequest *)timer_io))
+					AbortIO((struct IORequest *)timer_io);
+				else
+					SetSignal(timer_mask, timer_mask);
+			}
+			hlog_flush_deferred();
+			report_tick();
+		}
+
 //		D(bug("periodic_func/%ld: display_type=%ld  the_win=%08lx\n", __LINE__, drv->monitor.display_type, drv->the_win));
 
-		if ((sig & timer_mask) || poll) {
+		if (tick_only && (sig & timer_mask)) {
+			wheel_tick();
+			extern int BootWatching(void);		// profile_amiga.cpp: BOOT times to 17 ms, not to 1 s
+			const bool fast = wheel_busy() || BootWatching();	// the wheel's clicks go step by step, frame by frame
+			timer_io->tr_node.io_Command = TR_ADDREQUEST;
+			timer_io->tr_time.tv_secs = fast ? 0 : 1;
+			timer_io->tr_time.tv_micro = fast ? 16667 : 0;
+			SendIO((struct IORequest *)timer_io);
+			hlog_flush_deferred();
+			report_tick();
+			QDAccelReport(ds_now());
+			// The Mac draws straight into the card: no frames here, so the heartbeat
+			// block of the buffered modes never came after the first one. Every 30 s
+			// (these ticks are 1 s apart unless the wheel turns).
+			{
+				static ULONG direct_beats = 0, direct_ticks = 0;
+				if (!fast && ++direct_beats >= 30) {
+					direct_beats = 0;
+					const ULONG mac_ticks = *(volatile uint32 *)0x16a;
+					hlog("HEARTBEAT own screen: mac ticks %lu (%lu in the last 30 s)%s", mac_ticks,
+						mac_ticks - direct_ticks, mac_ticks == direct_ticks ? ": the Mac ticks have STOPPED" : "");
+					direct_ticks = mac_ticks;
+					heartbeat_task();
+				}
+			}
+		} else if ((sig & timer_mask) || poll) {
 			drv->adopt_mode(win_port);	// the Mac changed depth or size
 			appdrop_sync(drv->the_win);	// a new window must take drops again
 			appdrop_title(drv->the_win);
@@ -1134,16 +1779,23 @@ static __saveds void periodic_func(void)
 			}
 			agent_frames++;
 			frames++;
+			wheel_tick();
 
 			// Restart timer
 			if (timer_mask) {
 				timer_io->tr_node.io_Command = TR_ADDREQUEST;
 				timer_io->tr_time.tv_secs = 0;
-				timer_io->tr_time.tv_micro = 16667 * frame_skip;
+				timer_io->tr_time.tv_micro = drv->tick_us();
+				if (stall_test > 0 && ds_now() - video_start >= (ULONG)stall_test * FREEZE_HZ) {
+					stall_test = 0;
+					timer_io->tr_time.tv_secs = 3600;
+					hlog("TEST timerstalltest: this refresh request comes back in an hour (the watchdog should ask again)");
+				}
 				SendIO((struct IORequest *)timer_io);
 			}
 
 			hlog_flush_deferred();
+			report_tick();
 			if (watch_after && ++watch_ticks >= 60) {		// once a second
 				watch_ticks = 0;
 				watch_after--;
@@ -1188,8 +1840,18 @@ static __saveds void periodic_func(void)
 						"%lu kpixels, %lu locked, %lu through cybergraphics",
 						stat_frames, (stat_eclocks / stat_frames) * 1000 / (stat_efreq / 1000),
 						(long)direct_video, stat_bands, stat_pixels / 1000, stat_locked, stat_api);
+				if (stat_all)
+					hlog("HEARTBEAT refresh: bands looked at %lu of %lu, %lu cursor areas changed, %lu busy ticks; "
+						"%lu changes found, at most %lu ms late (avg %lu); %lu clicks answered, first change "
+						"after %lu ms (max %lu)",
+						stat_looked, stat_all, stat_cursor, stat_busy, stat_found, stat_late_max,
+						stat_found ? stat_late_ms / stat_found : 0, stat_clicks,
+						stat_clicks ? stat_click_ms / stat_clicks : 0, stat_click_max);
 				stat_frames = stat_eclocks = stat_bands = stat_pixels = stat_locked = stat_api = 0;
+				stat_all = stat_looked = stat_cursor = stat_busy = stat_found = stat_late_ms = stat_late_max = 0;
+				stat_clicks = stat_click_ms = stat_click_max = 0;
 				drv->check();
+				QDAccelReport(ds_now());
 				heartbeat_task();
 				ProfileHeartbeat(to_disk);
 				hlog_disk_block(0);
@@ -1210,12 +1872,22 @@ static __saveds void periodic_func(void)
 				UWORD qualifier = msg->Qualifier;
 				WORD mx = msg->MouseX;
 				WORD my = msg->MouseY;
+				WORD wheel_x = 0, wheel_y = 0;		// IntuiWheelData lives only until the reply
+				if (cl == IDCMP_EXTENDEDMOUSE && (code & IMSGCODE_INTUIWHEELDATA) && msg->IAddress) {
+					const struct IntuiWheelData *wd = (const struct IntuiWheelData *)msg->IAddress;
+					wheel_x = wd->WheelX;
+					wheel_y = wd->WheelY;
+				}
 				ReplyMsg((struct Message *)msg);
 				idcmp_n++;
 				idcmp_last_frame = frames;
 				if (cl == IDCMP_MOUSEMOVE) moves++;
 				else if (cl == IDCMP_MOUSEBUTTONS) buttons++;
 				else if (cl == IDCMP_RAWKEY) keys++;
+				// The refresh had slowed down (nothing happened for a while): the next tick at once
+				if ((cl == IDCMP_MOUSEMOVE || cl == IDCMP_MOUSEBUTTONS || cl == IDCMP_RAWKEY) && drv->wake() &&
+						timer_mask && !tick_only && !CheckIO((struct IORequest *)timer_io))
+					AbortIO((struct IORequest *)timer_io);
 
 				// Handle message according to class
 				switch (cl) {
@@ -1223,6 +1895,10 @@ static __saveds void periodic_func(void)
 						BeginRefresh(drv->the_win);
 						EndRefresh(drv->the_win, TRUE);
 						drv->redraw();
+						break;
+
+					case IDCMP_EXTENDEDMOUSE:	// Intuition V47: the wheel
+						wheel_extended(wheel_x, wheel_y);
 						break;
 
 					case IDCMP_INACTIVEWINDOW:
@@ -1239,14 +1915,15 @@ static __saveds void periodic_func(void)
 
 					case IDCMP_MOUSEMOVE:
 						switch (drv->monitor.display_type) {
-							case DISPLAY_SCREEN_P96:
-							case DISPLAY_SCREEN_CGFX:
-//								D(bug("periodic_func/%ld: IDCMP_MOUSEMOVE mx=%ld  my=%ld\n", __LINE__, mx, my));
-								ADBMouseMoved(mx, my);
+							case DISPLAY_SCREEN_P96:		// relative (IDCMP_DELTAMOVE)
+								mac_mouse(mx, my);
+								break;
+							case DISPLAY_SCREEN_CGFX:		// the Mac may sit in the middle of a larger screen
+								mac_mouse(mx - drv->org_x(), my - drv->org_y());
 								break;
 							default:
-//								D(bug("periodic_func/%ld: IDCMP_MOUSEMOVE mx=%ld  my=%ld\n", __LINE__, mx - drv->the_win->BorderLeft, my - drv->the_win->BorderTop));
-								ADBMouseMoved(mx - drv->the_win->BorderLeft, my - drv->the_win->BorderTop);
+								// window: inside the borders; twice as large with scale2x
+								mac_mouse((mx - drv->org_x()) / drv->scale(), (my - drv->org_y()) / drv->scale());
 								if (mx < drv->the_win->BorderLeft
 								 || my < drv->the_win->BorderTop
 								 || mx >= drv->the_win->Width - drv->the_win->BorderRight
@@ -1274,6 +1951,7 @@ static __saveds void periodic_func(void)
 							watch_ticks = 0;
 							hlog("PRESENTER click code %04lx at %ld,%ld: giving it to the Mac", (ULONG)code, (long)mx, (long)my);
 						}
+						wheel_button();		// the user's click: the wheel's clicks stop
 						if (code == SELECTDOWN)
 							ADBMouseDown(0);
 						else if (code == SELECTUP)
@@ -1298,6 +1976,29 @@ static __saveds void periodic_func(void)
 							break;
 						}
 
+						// Send report: Ctrl + Left Alt + Left Shift + R (SYS:Amitosh-Report.lha, in the background)
+						if ((qualifier & (IEQUALIFIER_LALT | IEQUALIFIER_LSHIFT | IEQUALIFIER_CONTROL)) ==
+						    (IEQUALIFIER_LALT | IEQUALIFIER_LSHIFT | IEQUALIFIER_CONTROL) && (code & 0x7f) == 0x13) {
+							if (!(code & IECODE_UP_PREFIX))
+								report_ask("the report hotkey");
+							break;
+						}
+
+						// Full screen hotkey: Ctrl + Left Alt + Left Shift + F (window <-> own screen)
+						if ((qualifier & (IEQUALIFIER_LALT | IEQUALIFIER_LSHIFT | IEQUALIFIER_CONTROL)) ==
+						    (IEQUALIFIER_LALT | IEQUALIFIER_LSHIFT | IEQUALIFIER_CONTROL) && (code & 0x7f) == 0x23) {
+							if (!(code & IECODE_UP_PREFIX)) {
+								hlog("PRESENTER full screen hotkey");
+								if (!drv->toggle_screen(win_port)) {
+									hlog("PRESENTER full screen hotkey: not possible with this display (only the chunky "
+										"presenter can switch: a colour window, or an own screen in thousands or "
+										"millions of colours that the Mac does not draw into directly)");
+									DisplayBeep(NULL);
+								}
+							}
+							break;
+						}
+
 						// Quit hotkey: Ctrl + Left Alt + Left Shift + Q (asks first, like the close gadget)
 						if ((qualifier & (IEQUALIFIER_LALT | IEQUALIFIER_LSHIFT | IEQUALIFIER_CONTROL)) ==
 						    (IEQUALIFIER_LALT | IEQUALIFIER_LSHIFT | IEQUALIFIER_CONTROL) && code == 0x10) {
@@ -1308,14 +2009,21 @@ static __saveds void periodic_func(void)
 
 						if (!(code & IECODE_UP_PREFIX) && code < 0x60)	// not a qualifier (Shift at boot)
 							mac_user_acted = true;
-						// No Mac key: mouse wheel (raw keys $7A-$7F), media keys. As $FF
+						// Mouse wheel (NewMouse raw keys $7A-$7D): scrolls (pref wheel)
+						if (wheel_rawkey(code))
+							break;
+						// No Mac key: buttons 4 and 5 ($7E/$7F), media keys. As $FF
 						// they filled the 16 entry key buffer and wrote past key_states
 						if (keycode2mac[code & 0x7f] == 0xff)
 							break;
-						if (code & IECODE_UP_PREFIX)
-							ADBKeyUp(keycode2mac[code & 0x7f]);
-						else
-							ADBKeyDown(keycode2mac[code & 0x7f]);
+						{
+							// the ` ~ and \ | keys with U.S. and British layouts (keylayout.h)
+							const int adb = kl_adb(KeyLayoutMac, code & 0x7f, keycode2mac[code & 0x7f]);
+							if (code & IECODE_UP_PREFIX)
+								ADBKeyUp(adb);
+							else
+								ADBKeyDown(adb);
+						}
 						break;
 				}
 			}
@@ -1326,7 +2034,9 @@ static __saveds void periodic_func(void)
 
 	STEP(33);
 	hlog("PRESENTER stopping");
+	wheel_stop();
 	quit_requester_close();
+	info_requester_close();
 	// Stop timer
 	if (timer_io) {
 		if (timer_mask) {
@@ -1339,6 +2049,16 @@ static __saveds void periodic_func(void)
 	}
 	if (timer_port)
 		DeleteMsgPort(timer_port);
+	if (wd_mask) {
+		if (!CheckIO((struct IORequest *)wd_io))
+			AbortIO((struct IORequest *)wd_io);
+		WaitIO((struct IORequest *)wd_io);
+		CloseDevice((struct IORequest *)wd_io);
+	}
+	if (wd_io)
+		DeleteIORequest(wd_io);
+	if (wd_port)
+		DeleteMsgPort(wd_port);
 
 	appdrop_close();
 
@@ -1513,6 +2233,14 @@ static ULONG find_mode_for_depth(uint32 width, uint32 height, uint32 depth)
 
 
 /* A true colour RTG mode of exactly this size, in any pixel format */
+// SA_Depth for an RTG mode: Intuition refuses more than 24 (OSERR_TOODEEP, seen on
+// Picasso96 with a ZZ9000 32 bit mode), so a 32 bit mode is opened with 24 as with
+// CyberGraphX; below 8 the default would be a 2-colour screen
+static ULONG sa_depth(ULONG depth)
+{
+	return depth > 24 ? 24 : depth < 8 ? 8 : depth;
+}
+
 static ULONG find_truecolour_mode(uint32 width, uint32 height)
 {
 	if (CyberGfxBase == NULL)
@@ -1675,12 +2403,99 @@ static void *fast_alloc(ULONG size, bool clear)
 	return p ? p : AllocVec(size, flags);
 }
 
+/* $01000000 to $0fffffff: motherboard and accelerator Fast RAM on the CPU's own
+   32 bit bus (A3000/A4000 motherboard RAM, CPU-slot accelerators). Zorro III
+   boards (also memory on a graphics card such as the ZZ9000's) sit from
+   $10000000 up, Zorro II RAM below $01000000 (16 bit): both several times
+   slower to read. On an A1200 accelerator RAM may sit at $40000000; there is
+   nothing in the near range then, and nothing moves. */
+#define NEAR_LOW 0x01000000UL
+#define NEAR_LIMIT 0x10000000UL
+static inline bool is_near(ULONG a) { return a >= NEAR_LOW && a < NEAR_LIMIT; }
+
+/* The frame buffer and its shadow copy are read in full by the change detection:
+   where they are matters. Fast RAM below NEAR_LIMIT when the system has some with
+   room; else wherever AllocVec puts them. "abs" says how to free (FreeMem). */
+static void *near_alloc(ULONG size, bool clear, bool &abs)
+{
+	abs = false;
+	void *p = fast_alloc(size, clear);
+	if (p == NULL || is_near((ULONG)p))
+		return p;
+	void *q = NULL;
+	Forbid();
+	for (struct MemHeader *mh = (struct MemHeader *)SysBase->MemList.lh_Head;
+			q == NULL && mh->mh_Node.ln_Succ; mh = (struct MemHeader *)mh->mh_Node.ln_Succ) {
+		if (!(mh->mh_Attributes & MEMF_FAST) || !is_near((ULONG)mh->mh_Lower) || mh->mh_Free < size)
+			continue;
+		for (struct MemChunk *mc = mh->mh_First; mc; mc = mc->mc_Next)
+			if (mc->mc_Bytes >= size && is_near((ULONG)mc) && (ULONG)mc + size <= NEAR_LIMIT) {
+				q = AllocAbs(size, (APTR)mc);
+				if (q)
+					break;
+			}
+	}
+	Permit();
+	if (q == NULL)
+		return p;
+	FreeVec(p);
+	abs = true;
+	if (clear)
+		memset(q, 0, size);
+	return q;
+}
+
+static void near_free(void *p, ULONG size, bool abs)
+{
+	if (p == NULL)
+		return;
+	if (abs)
+		FreeMem(p, size);
+	else
+		FreeVec(p);
+}
+
+/* Log line: which memory a buffer landed in */
+static void log_where(const char *what, const void *a, ULONG size)
+{
+	char name[40];
+	ULONG lo = 0, hi = 0, attr = 0;
+	long pri = 0;
+	name[0] = 0;
+	Forbid();
+	for (struct MemHeader *mh = (struct MemHeader *)SysBase->MemList.lh_Head; mh->mh_Node.ln_Succ;
+			mh = (struct MemHeader *)mh->mh_Node.ln_Succ)
+		if ((ULONG)a >= (ULONG)mh->mh_Lower && (ULONG)a < (ULONG)mh->mh_Upper) {
+			strncpy(name, mh->mh_Node.ln_Name ? mh->mh_Node.ln_Name : "", sizeof(name) - 1);
+			name[sizeof(name) - 1] = 0;
+			lo = (ULONG)mh->mh_Lower;
+			hi = (ULONG)mh->mh_Upper;
+			attr = mh->mh_Attributes;
+			pri = mh->mh_Node.ln_Pri;
+			break;
+		}
+	Permit();
+	hlog("VIDEO %s: %lu KB at %08lx in \"%s\" (%08lx-%08lx, priority %ld, %s%s)", what, size / 1024, (ULONG)a, name,
+		lo, hi, pri, attr & MEMF_CHIP ? "Chip" : attr & MEMF_FAST ? "Fast" : "?",
+		(ULONG)a >= NEAR_LIMIT ? ", Zorro III space: slow to read on an A3000/A4000" :
+		(ULONG)a < NEAR_LOW ? ", 24 bit space (Zorro II): slow to read" : "");
+}
+
 driver_chunky::driver_chunky(Amiga_monitor_desc &m, ULONG screen_mode_id)
-	: driver_base(m), screen_id(screen_mode_id), win_w(0), win_h(0), max_width(0),
+	: driver_base(m), screen_id(screen_mode_id), zoom(1), win_x(0), win_y(0), row8(NULL), win_w(0), win_h(0), max_width(0),
 	  the_screen(NULL), buf(NULL), shadow(NULL), tmp(NULL), buf_bytes(0),
 	  req_seq(0), req_depth(0), req_bpr(0), req_w(0), req_h(0), done_seq(0), force(true), left(0), top(0),
-	  cheap(direct_video), phase(0), lut_fmt(VD_NONE), told_fmt(false)
+	  cheap(direct_video), lut_fmt(VD_NONE), told_fmt(false), told_win(false)
 {
+	memset(&ps, 0, sizeof(ps));
+	ps_rows = 0;
+	quiet = 0;
+	last_tick = 0;
+	ps_clicks = ADBClicks;
+	ps_keys = ADBKeys;
+	eclock_freq = 0;
+	for (int i = 0; i < 3; i++)
+		mouse_h[i] = mouse_v[i] = -1000;
 	STEP(1);
 	ADBSetRelMouseMode(false);
 
@@ -1699,15 +2514,21 @@ driver_chunky::driver_chunky(Amiga_monitor_desc &m, ULONG screen_mode_id)
 	// With depth switching it is sized for the largest depth and never moves:
 	// the Mac reads its base address from the slot ROM before it sets a mode.
 	buf_bytes = m.max_buffer_bytes();
-	buf = (UBYTE *)fast_alloc(buf_bytes, true);
-	shadow = (UBYTE *)fast_alloc(buf_bytes, true);
+	buf = (UBYTE *)near_alloc(buf_bytes, true, buf_abs);
+	shadow = (UBYTE *)near_alloc(buf_bytes, true, shadow_abs);
+	if (buf && shadow) {
+		log_where("Mac frame buffer", buf, buf_bytes);
+		log_where("shadow copy", shadow, buf_bytes);
+		log_where("Mac RAM", RAMBaseHost, RAMSize);
+	}
 	max_width = width;
 	for (vector<video_mode>::const_iterator i = VideoModes.begin(); i != VideoModes.end(); ++i)
 		if (i->x > max_width)
 			max_width = i->x;
 	tmp = (ULONG *)fast_alloc(max_width * 16 * 4, false);
+	row8 = (UBYTE *)fast_alloc(max_width + 16, false);
 	STEP(2);
-	if (!buf || !shadow || !tmp) {
+	if (!buf || !shadow || !tmp || !row8) {
 		ErrorAlert(STR_NO_MEM_ERR);
 		return;
 	}
@@ -1735,12 +2556,10 @@ driver_chunky::driver_chunky(Amiga_monitor_desc &m, ULONG screen_mode_id)
 	}
 	win_w = width;
 	win_h = height;
+	place();
 	if (screen_id) {
 		amitosh_alert_win = the_win;
 	} else {
-		left = the_win->BorderLeft;
-		top = the_win->BorderTop;
-
 		// The window is only as colourful as the screen it sits on (the
 		// Workbench screen): below 15 bit CyberGraphX has to approximate
 		// every pixel with the screen's pens. Nothing to fix, but worth a log line.
@@ -1756,12 +2575,14 @@ driver_chunky::driver_chunky(Amiga_monitor_desc &m, ULONG screen_mode_id)
 
 	STEP(4);
 	monitor.set_mac_frame_base((uint32)buf);
+	QDAccelSetBuffered((uint32)buf, height);
 	init_ok = true;
 }
 
 
 driver_chunky::~driver_chunky()
 {
+	QDAccelClear();
 	if (the_win) {
 		if (amitosh_alert_win == the_win)
 			amitosh_alert_win = NULL;
@@ -1772,14 +2593,44 @@ driver_chunky::~driver_chunky()
 		CloseScreen(the_screen);
 		the_screen = NULL;
 	}
+	if (row8) FreeVec(row8);
 	if (tmp) FreeVec(tmp);
-	if (shadow) FreeVec(shadow);
-	if (buf) FreeVec(buf);
+	near_free(shadow, buf_bytes, shadow_abs);
+	near_free(buf, buf_bytes, buf_abs);
 }
 
 
+/* The smallest true colour screen mode at least w x h (for a Mac size the card has no mode of) */
+static ULONG find_larger_truecolour_mode(uint32 w, uint32 h)
+{
+	ULONG id = INVALID_ID, best = INVALID_ID, best_area = 0;
+	if (CyberGfxBase == NULL)
+		return INVALID_ID;
+	while ((id = NextDisplayInfo(id)) != INVALID_ID) {
+		if (!IsCyberModeID(id) || GetCyberIDAttr(CYBRIDATTR_DEPTH, id) < 15)
+			continue;
+		const ULONG mw = GetCyberIDAttr(CYBRIDATTR_WIDTH, id), mh = GetCyberIDAttr(CYBRIDATTR_HEIGHT, id);
+		if (mw >= w && mh >= h && (best == INVALID_ID || mw * mh < best_area)) {
+			best = id;
+			best_area = mw * mh;
+		}
+	}
+	return best;
+}
+
+/* Does a window of w x h (inner size) fit the Workbench screen? */
+static bool window_fits(ULONG w, ULONG h)
+{
+	uint32 room_w, room_h;
+	return window_room(room_w, room_h) && w <= room_w && h <= room_h;
+}
+
 /* Open the window (and screen) for one Mac size. No IDCMP: the presenter
-   process attaches its port. */
+   process attaches its port. An own screen is a true colour mode of this size,
+   else the smallest larger one with the Mac in the middle; its window covers the
+   whole screen, so a click beside the Mac picture does not deactivate it. A
+   window shows a small Mac size twice as large when the pref scale2x is on and
+   it fits the Workbench (place() then finds zoom 2 from the window's size). */
 bool driver_chunky::open_display(ULONG w, ULONG h, int pos_x, int pos_y, struct Screen **scr, struct Window **win)
 {
 	*scr = NULL;
@@ -1787,12 +2638,15 @@ bool driver_chunky::open_display(ULONG w, ULONG h, int pos_x, int pos_y, struct 
 	if (screen_id != 0) {
 		ULONG id = find_truecolour_mode(w, h);
 		if (id == INVALID_ID)
+			id = find_larger_truecolour_mode(w, h);
+		if (id == INVALID_ID)
 			return false;
+		const ULONG sw = GetCyberIDAttr(CYBRIDATTR_WIDTH, id), sh = GetCyberIDAttr(CYBRIDATTR_HEIGHT, id);
 		*scr = OpenScreenTags(NULL,
 			SA_DisplayID, id,
-			SA_Width, w,
-			SA_Height, h,
-			SA_Depth, GetCyberIDAttr(CYBRIDATTR_DEPTH, id),
+			SA_Width, sw,
+			SA_Height, sh,
+			SA_Depth, sa_depth(GetCyberIDAttr(CYBRIDATTR_DEPTH, id)),
 			SA_Title, (ULONG)GetString(STR_WINDOW_TITLE),
 			SA_Quiet, true,
 			SA_Exclusive, true,
@@ -1802,7 +2656,7 @@ bool driver_chunky::open_display(ULONG w, ULONG h, int pos_x, int pos_y, struct 
 			return false;
 		*win = OpenWindowTags(NULL,
 			WA_Left, 0, WA_Top, 0,
-			WA_Width, w, WA_Height, h,
+			WA_Width, sw, WA_Height, sh,
 			WA_SimpleRefresh, true,
 			WA_NoCareRefresh, true,
 			WA_Borderless, true,
@@ -1817,12 +2671,18 @@ bool driver_chunky::open_display(ULONG w, ULONG h, int pos_x, int pos_y, struct 
 			*scr = NULL;
 			return false;
 		}
+		if (sw > w || sh > h) {
+			FillPixelArray((*win)->RPort, 0, 0, sw, sh, 0);		// black around the Mac
+			hlog("VIDEO no %ldx%ld screen mode: the Mac sits in the middle of a %ldx%ld screen (%08lx)",
+				(long)w, (long)h, (long)sw, (long)sh, (long)id);
+		}
 		ScreenToFront(*scr);
 		SetPointer(*win, null_pointer, 1, 16, 0, 0);
 	} else {
+		const ULONG z = PrefsFindBool("scale2x") && window_fits(2 * w, 2 * h) ? 2 : 1;
 		*win = OpenWindowTags(NULL,
 			WA_Left, pos_x, WA_Top, pos_y,
-			WA_InnerWidth, w, WA_InnerHeight, h,
+			WA_InnerWidth, z * w, WA_InnerHeight, z * h,
 			WA_AutoAdjust, true,
 			WA_SimpleRefresh, true,
 			WA_NoCareRefresh, false,
@@ -1843,6 +2703,23 @@ bool driver_chunky::open_display(ULONG w, ULONG h, int pos_x, int pos_y, struct 
 }
 
 
+/* left, top (where the Mac's pixel 0,0 is in the_win) and zoom, from the open window */
+void driver_chunky::place(void)
+{
+	if (screen_id) {
+		zoom = 1;
+		left = the_win->Width > (WORD)width ? (the_win->Width - width) / 2 : 0;
+		top = the_win->Height > (WORD)height ? (the_win->Height - height) / 2 : 0;
+	} else {
+		left = the_win->BorderLeft;
+		top = the_win->BorderTop;
+		const ULONG iw = the_win->Width - the_win->BorderLeft - the_win->BorderRight;
+		const ULONG ih = the_win->Height - the_win->BorderTop - the_win->BorderBottom;
+		zoom = iw >= 2 * width && ih >= 2 * height ? 2 : 1;
+	}
+}
+
+
 /* The Mac frame, clipped to the window's inner area: WA_AutoAdjust shrinks a
    window that is larger than its screen */
 void driver_chunky::visible(ULONG &w, ULONG &h)
@@ -1850,12 +2727,18 @@ void driver_chunky::visible(ULONG &w, ULONG &h)
 	w = width < win_w ? width : win_w;
 	h = height < win_h ? height : win_h;
 	if (screen_id == 0) {
-		const ULONG iw = the_win->Width - the_win->BorderLeft - the_win->BorderRight;
-		const ULONG ih = the_win->Height - the_win->BorderTop - the_win->BorderBottom;
+		const ULONG iw = (the_win->Width - the_win->BorderLeft - the_win->BorderRight) / zoom;
+		const ULONG ih = (the_win->Height - the_win->BorderTop - the_win->BorderBottom) / zoom;
 		if (w > iw)
 			w = iw;
 		if (h > ih)
 			h = ih;
+	} else {
+		const ULONG sw = the_win->Width - left, sh = the_win->Height - top;
+		if (w > sw)
+			w = sw;
+		if (h > sh)
+			h = sh;
 	}
 }
 
@@ -1877,6 +2760,7 @@ void driver_chunky::adopt_mode(struct MsgPort *port)
 	width = w;
 	height = h;
 	force = true;
+	QDAccelSetBuffered((uint32)buf, h);
 	if (w == win_w && h == win_h)
 		return;
 
@@ -1886,7 +2770,17 @@ void driver_chunky::adopt_mode(struct MsgPort *port)
 		hlog("VIDEO could not open a display of %ldx%ld, keeping the old one", (long)w, (long)h);
 		return;
 	}
+	swap_display(new_screen, new_win, port);
+	hlog("VIDEO display reopened at %ldx%ld%s", (long)w, (long)h, zoom == 2 ? ", twice as large" : "");
+}
+
+
+/* The new window (and screen) takes over from the old one, which is closed */
+void driver_chunky::swap_display(struct Screen *new_screen, struct Window *new_win, struct MsgPort *port)
+{
 	quit_requester_close();		// it would keep the old screen open
+	info_requester_close();
+	wheel_stop();
 	if (port)
 		detach_port(the_win, port);
 	if (amitosh_alert_win == the_win)
@@ -1897,16 +2791,18 @@ void driver_chunky::adopt_mode(struct MsgPort *port)
 		CloseScreen(the_screen);
 	the_win = new_win;
 	the_screen = new_screen;
-	win_w = w;
-	win_h = h;
+	win_w = width;
+	win_h = height;
+	place();
+	force = true;
+	lut_fmt = VD_NONE;
+	told_fmt = false;
+	told_win = false;
 	if (the_screen) {
 		amitosh_alert_win = the_win;
 		watch_clicks = 4;
-		hlog("PRESENTER own screen reopened: screen %lx window %lx (active %lx)", (ULONG)the_screen,
+		hlog("PRESENTER own screen opened: screen %lx window %lx (active %lx)", (ULONG)the_screen,
 			(ULONG)the_win, (ULONG)IntuitionBase->ActiveWindow);
-	} else {
-		left = the_win->BorderLeft;
-		top = the_win->BorderTop;
 	}
 	if (port) {
 		the_win->UserPort = port;
@@ -1917,7 +2813,49 @@ void driver_chunky::adopt_mode(struct MsgPort *port)
 	ADBMouseUp(0);
 	ADBMouseUp(1);
 	ADBMouseUp(2);
-	hlog("VIDEO display reopened at %ldx%ld", (long)w, (long)h);
+}
+
+
+/* The full screen hotkey (presenter process): the Workbench window becomes an own
+   true colour screen of the Mac's size, or the other way round. The Mac notices
+   nothing: its frame buffer stays where it is. */
+bool driver_chunky::toggle_screen(struct MsgPort *port)
+{
+	const ULONG old_id = screen_id;
+	ULONG new_id;
+	if (screen_id == 0) {
+		new_id = find_truecolour_mode(width, height);
+		if (new_id == INVALID_ID)
+			new_id = find_larger_truecolour_mode(width, height);
+		if (new_id == INVALID_ID) {
+			hlog("VIDEO full screen: no true colour (15 bit or more) screen mode of %ldx%ld or larger",
+				(long)width, (long)height);
+			return false;
+		}
+		win_x = the_win->LeftEdge;
+		win_y = the_win->TopEdge;
+	} else {
+		new_id = 0;
+		if (!window_fits(width, height)) {
+			hlog("VIDEO back to a window: the Mac's %ldx%ld does not fit the Workbench screen", (long)width, (long)height);
+			return false;
+		}
+	}
+	struct Screen *new_screen;
+	struct Window *new_win;
+	screen_id = new_id;
+	if (!open_display(width, height, win_x, win_y, &new_screen, &new_win)) {
+		screen_id = old_id;
+		hlog("VIDEO %s did not open, staying as it is", new_id ? "the screen" : "the window");
+		return false;
+	}
+	swap_display(new_screen, new_win, port);
+	monitor.display_type = screen_id ? DISPLAY_SCREEN_CGFX : DISPLAY_WINDOW;
+	if (!screen_id)
+		ScreenToFront(the_win->WScreen);
+	hlog("VIDEO %s: %ldx%ld%s", screen_id ? "full screen" : "back to a window", (long)width, (long)height,
+		zoom == 2 ? ", twice as large" : "");
+	return true;
 }
 
 
@@ -1930,141 +2868,351 @@ void driver_chunky::set_palette(uint8 *pal, int num)
 }
 
 
+static inline ULONG eclock_now(void)
+{
+	struct EClockVal v;
+	ReadEClock(&v);
+	return v.ev_lo;
+}
+
+
+/*
+ *  One tick of the chunky presenter. Not the whole frame is compared at every
+ *  tick (a full 800x600x16 compare took 58 ms on a 50 MHz 68060): the area
+ *  around the Mac's mouse is, then the bands that present_sched.h finds due,
+ *  as far as this tick's budget goes. A forced repaint does every band.
+ */
+static void mark_hint(unsigned band, void *ctx)
+{
+	ps_hint((struct ps_sched *)ctx, band);
+}
+
 void driver_chunky::present()
 {
 	static int test = -1;		// debugging switch: pref "chunkytest" 1 = never draw
-	if (test < 0)
+	static int idle_pct, busy_pct, boot_pct;
+	if (test < 0) {
 		test = PrefsFindInt32("chunkytest");
+		idle_pct = PrefsFindInt32("refreshidle");
+		busy_pct = PrefsFindInt32("refreshbusy");
+		boot_pct = PrefsFindInt32("refreshboot");
+		if (idle_pct < 1)
+			idle_pct = 1;
+		if (idle_pct > 100)
+			idle_pct = 100;
+		if (busy_pct < 0)
+			busy_pct = 0;
+		if (busy_pct > 100)
+			busy_pct = 100;
+		if (busy_pct && busy_pct < idle_pct)
+			busy_pct = idle_pct;
+		if (!TimerBase)
+			busy_pct = 0;		// no clock to measure a budget with: every band at every tick
+		if (boot_pct < idle_pct)
+			boot_pct = idle_pct;
+		if (boot_pct > busy_pct)
+			boot_pct = busy_pct;
+		if (busy_pct)
+			hlog("VIDEO refresh budget: %ld%% of the CPU when idle, %ld%% after input or while the picture moves, %ld%% while the Mac boots",
+				(long)idle_pct, (long)busy_pct, (long)boot_pct);
+		else
+			hlog("VIDEO refresh budget: none, the whole frame at every tick (refreshbusy 0)");
+	}
 	if (test == 1)
 		return;
-	if (cheap) {
-		present_cheap();
-		return;
+	if (!eclock_freq && TimerBase) {
+		struct EClockVal v;
+		eclock_freq = ReadEClock(&v);
 	}
-#ifdef AMITOSH_VIDLOG
-	static ULONG ticks = 0, painted = 0;
-	if (++ticks % 120 == 0)
-		vlog("PRESENT ticks %ld bands painted %ld first long %lx\n", (long)ticks, (long)painted, (long)*(ULONG *)buf);
-#define PAINTED() painted++
-#else
-#define PAINTED() do {} while (0)
-#endif
-	const ULONG depth = cur_depth, rb = bpr;	// this frame's geometry
-	const ULONG longs = rb / 4;
-	STEP(5);
-	struct RastPort *rp = the_win->RPort;
 
 	ULONG draw_w, draw_h;
 	visible(draw_w, draw_h);
 	const bool all = force;
 	force = false;		// first: a request during this frame counts for the next
-
-	for (ULONG y = 0; y < draw_h; y += 16) {
-		ULONG rows = draw_h - y < 16 ? draw_h - y : 16;
-		ULONG *a = (ULONG *)(buf + y * rb);
-		ULONG *b = (ULONG *)(shadow + y * rb);
-		ULONG n = rows * longs;
-
-		if (!all) {
-			ULONG i = 0;
-			while (i < n && a[i] == b[i])
-				i++;
-			if (i == n)
-				continue;		// band unchanged
-		}
-		const ULONG p0 = prof_now();
-		CopyMem(a, b, rows * rb);
-		const ULONG p1 = prof_now();
-		ULONG p2 = p1;		// after the conversion, if there is one
-		PAINTED();
-
-		switch (depth) {
-			case VDEPTH_32BIT:
-				WritePixelArray(a, 0, 0, rb, rp, left, top + y, draw_w, rows, RECTFMT_ARGB);
-				break;
-
-			case VDEPTH_16BIT: {
-				const UWORD *src = (const UWORD *)a;
-				ULONG *dst = tmp;
-				for (ULONG r = 0; r < rows; r++) {
-					for (ULONG x = 0; x < width; x++)
-						*dst++ = tab15[src[x] & 0x7fff];
-					src += rb / 2;
-				}
-				p2 = prof_now();
-				WritePixelArray(tmp, 0, 0, width * 4, rp, left, top + y, draw_w, rows, RECTFMT_ARGB);
-				break;
-			}
-
-			case VDEPTH_8BIT:
-				WriteLUTPixelArray(a, 0, 0, rb, rp, palette, left, top + y, draw_w, rows, CTABFMT_XRGB8);
-				break;
-
-			default: {		// 1, 2 and 4 bit: one colour index per byte, then the palette
-				UBYTE *dst = (UBYTE *)tmp;
-				const UBYTE *src = (const UBYTE *)a;
-				for (ULONG r = 0; r < rows; r++) {
-					vl_unpack_row(src, dst, width, depth);
-					src += rb;
-					dst += width;
-				}
-				p2 = prof_now();
-				WriteLUTPixelArray(tmp, 0, 0, width, rp, palette, left, top + y, draw_w, rows, CTABFMT_XRGB8);
-				break;
-			}
-		}
-		prof_video_band(p1 - p0, p2 - p1, prof_now() - p2);
+	if (all)
+		lut_fmt = VD_NONE;
+	const ULONG nb = (draw_h + 15) / 16;
+	if (nb != ps.nb || draw_h != ps_rows) {
+		ps_init(&ps, nb, 16667 * frame_skip, idle_pct, busy_pct);
+		ps_rows = draw_h;
 	}
+
+	if (all) {
+		for (ULONG y = 0; y < draw_h; y += 16)
+			area(y, draw_h - y < 16 ? draw_h - y : 16, 0, draw_w, draw_w, true);
+		stat_all += nb;
+		stat_looked += nb;
+		prof_video_sched(nb, nb, 0, 0, 0);
+		return;
+	}
+
+	// While the Mac boots the picture changes all the time, and at the busy share
+	// the compares took 19 to 28 % of a 68060 that the boot itself was waiting
+	// for (A4000, 800x600 window: the boot was 3 s longer than on an own screen).
+	// A smaller share for the band scheduler drew the boot screen in stripes, so
+	// here the whole frame is compared in one pass, and the next pass waits until
+	// the passes cost boot_pct of the time (2 to 8 passes a second).
+	if (busy_pct && eclock_freq) {
+		extern int BootWatching(void);		// profile_amiga.cpp
+		static ULONG boot_due = 0;
+		static bool boot_due_set = false;
+		if (BootWatching()) {
+			cursor_areas(draw_w, draw_h);
+			const ULONG t0 = eclock_now();
+			if (boot_due_set && (LONG)(t0 - boot_due) < 0)
+				return;
+			for (ULONG y = 0; y < draw_h; y += 16)
+				area(y, draw_h - y < 16 ? draw_h - y : 16, 0, draw_w, draw_w, false);
+			const ULONG t1 = eclock_now();
+			ULONG wait = (ULONG)((unsigned long long)(t1 - t0) * (100 - boot_pct) / boot_pct);
+			if (wait < eclock_freq / 8)
+				wait = eclock_freq / 8;
+			if (wait > eclock_freq / 2)
+				wait = eclock_freq / 2;
+			boot_due = t1 + wait;
+			boot_due_set = true;
+			last_tick = 0;
+			stat_all += nb;
+			stat_looked += nb;
+			return;
+		}
+		boot_due_set = false;
+	}
+
+	// Input since the last tick: a click looks at the whole screen from the
+	// mouse's row on, a key at most every 0.4 s
+	const ULONG clicks = ADBClicks, keys = ADBKeys;
+	if (clicks != ps_clicks) {
+		ps_clicks = clicks;
+		const int v = (int16)ReadMacInt16(0x830);
+		ps_click(&ps, v >= 0 && (ULONG)v < draw_h ? v / 16 : -1);
+	}
+	if (keys != ps_keys) {
+		ps_keys = keys;
+		ps_key(&ps);
+	}
+	if (ADBButtonHeld())
+		ps_held(&ps);
+
+	ULONG t = eclock_freq ? eclock_now() : 0;
+	const ULONG since = last_tick && eclock_freq ? (ULONG)((unsigned long long)(t - last_tick) * 1000000 / eclock_freq) : 0;
+	last_tick = t;
+	ps_begin(&ps, since);
+	// Bands QuickDraw drew into since the last tick (pref qdaccel): first in line
+	QDAccelTakeBands(nb, mark_hint, &ps);
+	const int busy = ps_busy(&ps);
+	const ULONG looked0 = ps.st_looked, deferred0 = ps.st_deferred;
+	const ULONG changed0 = ps.st_changed, late0 = ps.st_late_sum;
+	const ULONG clicks0 = ps.st_click_n, click0 = ps.st_click_sum;
+	ps.st_click_max = 0;
+	ps.st_late_max = 0;
+	const int moved = mouse_h[0] != (int16)ReadMacInt16(0x832) || mouse_v[0] != (int16)ReadMacInt16(0x830);
+	const ULONG cursor = cursor_areas(draw_w, draw_h);
+	int b;
+	for (;;) {
+		ULONG t1 = eclock_freq ? eclock_now() : 0;
+		ps.credit -= (long)((unsigned long long)(t1 - t) * 1000000 / (eclock_freq ? eclock_freq : 1));
+		t = t1;
+		if ((b = ps_next(&ps)) < 0)
+			break;
+		const ULONG y = (ULONG)b * 16;
+		const bool changed = area(y, draw_h - y < 16 ? draw_h - y : 16, 0, draw_w, draw_w, false);
+		ps_done(&ps, b, changed, 0);		// the time is taken off above
+		if (eclock_freq) {			// what showing it took beyond a compare is given back
+			const ULONG t2 = eclock_now();
+			ps_refund(&ps, changed, (unsigned long)((unsigned long long)(t2 - t) * 1000000 / eclock_freq));
+		}
+	}
+	// Nothing for a second (no input, no change, the mouse still): tick_us() halves the rate
+	if (busy || moved || cursor || ps.changed_now)
+		quiet = 0;
+	else if (quiet < 0x7fffffff)
+		quiet++;
+	ps_end(&ps);
+	{
+		const ULONG tick_ms = 16667 * frame_skip / 1000;
+		stat_found += ps.st_changed - changed0;
+		stat_late_ms += (ps.st_late_sum - late0) * tick_ms;
+		if (ps.st_late_max * tick_ms > stat_late_max)
+			stat_late_max = ps.st_late_max * tick_ms;
+		stat_clicks += ps.st_click_n - clicks0;
+		stat_click_ms += (ps.st_click_sum - click0) * tick_ms;
+		if (ps.st_click_max * tick_ms > stat_click_max)
+			stat_click_max = ps.st_click_max * tick_ms;
+	}
+	stat_all += nb;
+	stat_looked += ps.st_looked - looked0;
+	stat_cursor += cursor;
+	if (busy)
+		stat_busy++;
+	prof_video_sched(nb, ps.st_looked - looked0, ps.st_deferred - deferred0, busy, cursor);
+}
+
+
+/* The area around the Mac's mouse, where its cursor is drawn: at this tick's
+   position and at the last two (the Mac moves the cursor at its own 60 Hz
+   interrupt, the low memory position may be ahead of the picture). A few KB
+   to compare, so this happens at every tick, outside of the budget. */
+ULONG driver_chunky::cursor_areas(ULONG draw_w, ULONG draw_h)
+{
+	mouse_h[2] = mouse_h[1];
+	mouse_v[2] = mouse_v[1];
+	mouse_h[1] = mouse_h[0];
+	mouse_v[1] = mouse_v[0];
+	mouse_h[0] = (int16)ReadMacInt16(0x832);		// Mouse (low memory): v at $830, h at $832
+	mouse_v[0] = (int16)ReadMacInt16(0x830);
+	ULONG changed = 0;
+	for (int i = 0; i < 3; i++) {
+		bool again = false;
+		for (int j = 0; j < i; j++)
+			if (mouse_h[j] == mouse_h[i] && mouse_v[j] == mouse_v[i])
+				again = true;
+		if (again)
+			continue;
+		// a 16 x 16 cursor with its hot spot anywhere in it
+		const int x0 = mouse_h[i] - 16 < 0 ? 0 : mouse_h[i] - 16;
+		const int y0 = mouse_v[i] - 16 < 0 ? 0 : mouse_v[i] - 16;
+		const int x1 = mouse_h[i] + 17 > (int)draw_w ? (int)draw_w : mouse_h[i] + 17;
+		const int y1 = mouse_v[i] + 17 > (int)draw_h ? (int)draw_h : mouse_v[i] + 17;
+		for (int y = y0; y < y1; y += 16)
+			if (x0 < x1 && area(y, y1 - y < 16 ? y1 - y : 16, x0, x1, draw_w, false))
+				changed++;
+	}
+	return changed;
+}
+
+
+/* Rows y.. (at most 16), columns x0 to x1 of the Mac frame: if they differ from
+   the shadow copy (or "all"), copy them there and show them. With directvideo
+   only the changed rectangle inside is shown. */
+bool driver_chunky::area(ULONG y, ULONG rows, ULONG x0, ULONG x1, ULONG draw_w, bool all)
+{
+	const ULONG depth = cur_depth, rb = bpr;
+	const ULONG bits = 1u << depth;
+	ULONG used = (width * bits + 7) / 8;		// row bytes without padding
+	used = (used + 3) & ~3u;
+	if (used > rb)
+		used = rb;
+	unsigned b0, b1;
+	vd_byte_span(x0, x1, depth, used, &b0, &b1);
+	if (b0 >= b1 || rows == 0)
+		return false;
+	const UBYTE *a = buf + y * rb;
+	UBYTE *s = shadow + y * rb;
+
+	// Only the changed span of the band is shown: with directvideo, and always
+	// in a window. A whole 800-pixel band per changed row cost a Finder window
+	// half a second more to appear than on an own screen (A4000, 2026-12-14).
+	if ((cheap || !screen_id) && !all) {
+		unsigned lo = b1 - b0, hi = 0, r0 = rows, r1 = 0;
+		for (unsigned r = 0; r < rows; r++)
+			if (vd_row_diff(a + r * rb + b0, s + r * rb + b0, b1 - b0, &lo, &hi)) {
+				if (r < r0)
+					r0 = r;
+				r1 = r + 1;
+			}
+		if (r0 >= r1)
+			return false;
+		const ULONG px0 = (b0 + lo) * 8 / bits;
+		ULONG px1 = (b0 + hi) * 8 / bits;
+		if (px1 > draw_w)
+			px1 = draw_w;
+		if (px0 < px1)
+			paint(y + r0, r1 - r0, px0, px1);
+		return true;
+	}
+
+	if (!all) {
+		ULONG r = 0;
+		while (r < rows && vd_same_bytes(a + r * rb + b0, s + r * rb + b0, b1 - b0))
+			r++;
+		if (r == rows)
+			return false;
+	}
+	const ULONG p0 = prof_now();
+	if (b0 == 0 && b1 == rb)
+		CopyMem((APTR)a, s, rows * rb);
+	else
+		for (ULONG r = 0; r < rows; r++)
+			CopyMem((APTR)(a + r * rb + b0), s + r * rb + b0, b1 - b0);
+	const ULONG p1 = prof_now();
+	const ULONG px0 = b0 * 8 / bits;
+	ULONG px1 = b1 * 8 / bits;
+	if (px1 > draw_w)
+		px1 = draw_w;
+	if (px0 < px1)
+		paint(y, rows, px0, px1);
+	prof_video_band(p1 - p0, 0, prof_now() - p1);
+	return true;
+}
+
+
+void driver_chunky::paint(ULONG y, ULONG rows, ULONG x0, ULONG x1)
+{
+	if (zoom == 2)
+		show_zoomed(y, rows, x0, x1);
+	else
+		show(y, rows, x0, x1);
+	stat_bands++;
+	stat_pixels += (x1 - x0) * rows;
 }
 
 
 /*
- *  directvideo: find the changed rectangle of each band of 16 rows, copy it to
- *  the shadow buffer and show it from there.
+ *  Twice as large (pref scale2x, window only): each Mac pixel becomes 2 x 2.
+ *  Rows y.. of the shadow copy, columns x0 to x1, are converted to ARGB with
+ *  every pixel and row doubled, 4 Mac rows (8 window rows) at a time, which
+ *  fits tmp.
  */
-void driver_chunky::present_cheap()
+void driver_chunky::show_zoomed(ULONG y, ULONG rows, ULONG x0, ULONG x1)
 {
-	const ULONG depth = cur_depth, rb = bpr;
-	ULONG draw_w, draw_h;
-	visible(draw_w, draw_h);
-	const ULONG bits = 1u << depth;
-	const ULONG used = (width * bits + 7) / 8;		// row bytes without padding
-	const bool all = force;
-	force = false;		// first: a palette change during this frame counts for the next
-	if (all)
-		lut_fmt = VD_NONE;
-	phase = (phase + 1) % VD_PHASES;
-
-	for (ULONG y = 0; y < draw_h; y += 16) {
-		const ULONG rows = draw_h - y < 16 ? draw_h - y : 16;
-		const UBYTE *a = buf + y * rb;
-		UBYTE *b = shadow + y * rb;
-		unsigned lo = used, hi = 0, r0 = rows, r1 = 0;
-
-		if (all) {
-			CopyMem((APTR)a, b, rows * rb);
-			lo = 0; hi = used; r0 = 0; r1 = rows;
-		} else {
-			if (!vd_band_probe(a, b, rb, used, rows, phase))
-				continue;
-			for (unsigned r = 0; r < rows; r++)
-				if (vd_row_diff(a + r * rb, b + r * rb, used, &lo, &hi)) {
-					if (r < r0)
-						r0 = r;
-					r1 = r + 1;
+	const ULONG depth = cur_depth, rb = bpr, n = x1 - x0;
+	struct RastPort *rp = the_win->RPort;
+	for (ULONG r0 = 0; r0 < rows; r0 += 4) {
+		const ULONG nr = rows - r0 < 4 ? rows - r0 : 4;
+		ULONG *dst = tmp;
+		for (ULONG r = 0; r < nr; r++) {
+			const UBYTE *src = shadow + (y + r0 + r) * rb;
+			ULONG *line = dst;
+			switch (depth) {
+				case VDEPTH_32BIT: {
+					const ULONG *s32 = (const ULONG *)src + x0;
+					for (ULONG x = 0; x < n; x++) {
+						const ULONG v = s32[x] & 0xffffff;
+						*dst++ = v;
+						*dst++ = v;
+					}
+					break;
 				}
+				case VDEPTH_16BIT: {
+					const UWORD *s16 = (const UWORD *)src + x0;
+					for (ULONG x = 0; x < n; x++) {
+						const ULONG v = tab15[s16[x] & 0x7fff];
+						*dst++ = v;
+						*dst++ = v;
+					}
+					break;
+				}
+				case VDEPTH_8BIT:
+					for (ULONG x = 0; x < n; x++) {
+						const ULONG v = palette[src[x0 + x]];
+						*dst++ = v;
+						*dst++ = v;
+					}
+					break;
+				default:		// 1, 2 and 4 bit
+					vl_unpack_row(src + ((x0 << depth) >> 3), row8, n, depth);
+					for (ULONG x = 0; x < n; x++) {
+						const ULONG v = palette[row8[x]];
+						*dst++ = v;
+						*dst++ = v;
+					}
+					break;
+			}
+			CopyMem(line, dst, n * 2 * 4);		// the same row once more
+			dst += n * 2;
 		}
-		const ULONG x0 = lo * 8 / bits;
-		ULONG x1 = hi * 8 / bits;
-		if (x1 > draw_w)
-			x1 = draw_w;
-		if (r0 >= r1 || x0 >= x1)
-			continue;
-		const ULONG p0 = prof_now();
-		show(y + r0, r1 - r0, x0, x1);
-		prof_video_band(0, 0, prof_now() - p0);
-		stat_bands++;
-		stat_pixels += (x1 - x0) * (r1 - r0);
+		WritePixelArray(tmp, 0, 0, n * 2 * 4, rp, left + 2 * x0, top + 2 * (y + r0), n * 2, nr * 2, RECTFMT_ARGB);
 	}
 }
 
@@ -2072,10 +3220,16 @@ void driver_chunky::present_cheap()
 /* Show rows y.. of the shadow buffer, columns x0 to x1 (at most 16 rows) */
 void driver_chunky::show(ULONG y, ULONG rows, ULONG x0, ULONG x1)
 {
-	// On an own screen, with nothing on top of our window, write into the card
-	// ourselves; "nodirect 1" forbids that too
-	if (screen_id && the_screen && the_screen->FirstWindow == the_win && the_win->NextWindow == NULL
+	// directvideo on an own screen, with nothing on top of our window: write into
+	// the card ourselves; "nodirect 1" forbids that too
+	if (cheap && screen_id && the_screen && the_screen->FirstWindow == the_win && the_win->NextWindow == NULL
 			&& PrefsFindInt32("nodirect") != 1 && show_locked(y, rows, x0, x1)) {
+		stat_locked++;
+		return;
+	}
+	// a window on an RTG screen: write the visible parts into the card ourselves
+	// in its own pixel format ("nodirect 1" forbids that too)
+	if (!screen_id && PrefsFindInt32("nodirect") != 1 && show_window(y, rows, x0, x1)) {
 		stat_locked++;
 		return;
 	}
@@ -2127,6 +3281,108 @@ static int vd_format(ULONG pixfmt)
 }
 
 
+/* Rows y.. of the shadow copy, columns x0.. (n of them), converted into the
+   card's pixel format at dst. Called with the bitmap locked: no OS calls. */
+void driver_chunky::convert_rows(int fmt, UBYTE *dst, ULONG pitch, ULONG y, ULONG rows, ULONG x0, ULONG n)
+{
+	const ULONG depth = cur_depth, rb = bpr;
+	const UBYTE *src = shadow + y * rb;
+	if (depth <= VDEPTH_8BIT && lut_fmt != fmt) {
+		for (int i = 0; i < 256; i++)
+			lut[i] = vd_pack888(fmt, palette[i]);
+		lut_fmt = fmt;
+	}
+	for (ULONG r = 0; r < rows; r++, src += rb, dst += pitch)
+		if (depth == VDEPTH_32BIT)
+			vd_row_888(fmt, (const vd_u32 *)src + x0, dst, n);
+		else if (depth == VDEPTH_16BIT)
+			vd_row_555(fmt, (const UWORD *)src + x0, dst, n, (const vd_u32 *)tab15);
+		else if (depth == VDEPTH_8BIT)
+			vd_row_index(fmt, src + x0, dst, n, (const vd_u32 *)lut);
+		else {
+			vl_unpack_row(src + ((x0 << depth) >> 3), (UBYTE *)tmp, n, depth);
+			vd_row_index(fmt, (UBYTE *)tmp, dst, n, (const vd_u32 *)lut);
+		}
+}
+
+
+/*
+ *  The window on an RTG screen: the parts of the band that are visible are
+ *  written into the screen's bitmap in the card's own pixel format. Through
+ *  WritePixelArray a 16-bit Mac band was widened to ARGB here and narrowed
+ *  again by Picasso96, pixel by pixel: 12.7 ms for one 800x16 band on the
+ *  A4000 (ZZ9000, Zorro III, 2026-12-14), where the 25 KB take about 3 ms to
+ *  write. Menus and windows took up to a second to appear.
+ *
+ *  The layer is locked, so no window can move over ours meanwhile. A band
+ *  that is partly behind another window goes the old way (false): a smart
+ *  refresh window keeps the hidden part in a backing bitmap, which only the
+ *  graphics library fills.
+ */
+bool driver_chunky::show_window(ULONG y, ULONG rows, ULONG x0, ULONG x1)
+{
+	struct Layer *l = the_win ? the_win->WLayer : NULL;
+	if (l == NULL || the_win->WScreen == NULL)
+		return false;
+	enum { MAXVIS = 16 };
+	struct Rectangle vis[MAXVIS];
+	int nvis = 0;
+	bool ok = true;
+	ULONG base = 0, pitch = 0, pixfmt = ~0, w = 0, h = 0;
+	LockLayerRom(l);
+	const LONG ox = l->bounds.MinX + left, oy = l->bounds.MinY + top;	// Mac (0,0) in bitmap coordinates
+	const LONG bx0 = ox + (LONG)x0, by0 = oy + (LONG)y;
+	const LONG bx1 = ox + (LONG)x1 - 1, by1 = oy + (LONG)(y + rows) - 1;
+	for (struct ClipRect *cr = l->ClipRect; cr && ok; cr = cr->Next) {
+		const LONG cx0 = cr->bounds.MinX > bx0 ? cr->bounds.MinX : bx0;
+		const LONG cy0 = cr->bounds.MinY > by0 ? cr->bounds.MinY : by0;
+		const LONG cx1 = cr->bounds.MaxX < bx1 ? cr->bounds.MaxX : bx1;
+		const LONG cy1 = cr->bounds.MaxY < by1 ? cr->bounds.MaxY : by1;
+		if (cx0 > cx1 || cy0 > cy1)
+			continue;
+		if (cr->obscured != 0 || nvis == MAXVIS) {	// "lobs" in older NDKs
+			ok = false;
+			break;
+		}
+		vis[nvis].MinX = cx0;
+		vis[nvis].MinY = cy0;
+		vis[nvis].MaxX = cx1;
+		vis[nvis].MaxY = cy1;
+		nvis++;
+	}
+	APTR lock = NULL;
+	int fmt = VD_NONE;
+	if (ok && nvis) {
+		lock = LockBitMapTags(the_win->WScreen->RastPort.BitMap,
+			LBMI_BASEADDRESS, (ULONG)&base, LBMI_BYTESPERROW, (ULONG)&pitch,
+			LBMI_PIXFMT, (ULONG)&pixfmt, LBMI_WIDTH, (ULONG)&w, LBMI_HEIGHT, (ULONG)&h, TAG_END);
+		if (lock == NULL)
+			ok = false;
+		else {
+			fmt = vd_format(pixfmt);
+			if (fmt == VD_NONE || base == 0)
+				ok = false;
+			for (int i = 0; ok && i < nvis; i++)
+				if (vis[i].MinX < 0 || vis[i].MinY < 0 || (ULONG)vis[i].MaxX >= w || (ULONG)vis[i].MaxY >= h)
+					ok = false;
+			for (int i = 0; ok && i < nvis; i++) {
+				const ULONG vx = (ULONG)(vis[i].MinX - ox), vy = (ULONG)(vis[i].MinY - oy);
+				UBYTE *dst = (UBYTE *)base + vis[i].MinY * pitch + vis[i].MinX * vd_bytes(fmt);
+				convert_rows(fmt, dst, pitch, vy, vis[i].MaxY - vis[i].MinY + 1, vx, vis[i].MaxX - vis[i].MinX + 1);
+			}
+			UnLockBitMap(lock);
+		}
+	}
+	UnlockLayerRom(l);
+	if (!told_win && lock != NULL) {	// after the unlocks: no OS calls while locked
+		told_win = true;
+		hlog("VIDEO window: screen pixel format %ld, row bytes %ld: %s", (long)pixfmt, (long)pitch,
+			ok ? "converting into card memory" : "not a format we write, using cybergraphics");
+	}
+	return ok;
+}
+
+
 bool driver_chunky::show_locked(ULONG y, ULONG rows, ULONG x0, ULONG x1)
 {
 	ULONG base = 0, pitch = 0, pixfmt = ~0, w = 0, h = 0;
@@ -2136,27 +3392,10 @@ bool driver_chunky::show_locked(ULONG y, ULONG rows, ULONG x0, ULONG x1)
 	if (lock == NULL)
 		return false;
 	const int fmt = vd_format(pixfmt);
-	const bool ok = fmt != VD_NONE && base && x1 <= w && y + rows <= h;
+	const bool ok = fmt != VD_NONE && base && x1 + left <= w && y + rows + top <= h;
 	if (ok) {
-		const ULONG depth = cur_depth, rb = bpr, n = x1 - x0;
-		UBYTE *dst = (UBYTE *)base + y * pitch + x0 * vd_bytes(fmt);
-		const UBYTE *src = shadow + y * rb;
-		if (depth <= VDEPTH_8BIT && lut_fmt != fmt) {
-			for (int i = 0; i < 256; i++)
-				lut[i] = vd_pack888(fmt, palette[i]);
-			lut_fmt = fmt;
-		}
-		for (ULONG r = 0; r < rows; r++, src += rb, dst += pitch)
-			if (depth == VDEPTH_32BIT)
-				vd_row_888(fmt, (const vd_u32 *)src + x0, dst, n);
-			else if (depth == VDEPTH_16BIT)
-				vd_row_555(fmt, (const UWORD *)src + x0, dst, n, (const vd_u32 *)tab15);
-			else if (depth == VDEPTH_8BIT)
-				vd_row_index(fmt, src + x0, dst, n, (const vd_u32 *)lut);
-			else {
-				vl_unpack_row(src + ((x0 << depth) >> 3), (UBYTE *)tmp, n, depth);
-				vd_row_index(fmt, (UBYTE *)tmp, dst, n, (const vd_u32 *)lut);
-			}
+		UBYTE *dst = (UBYTE *)base + (y + top) * pitch + (x0 + left) * vd_bytes(fmt);
+		convert_rows(fmt, dst, pitch, y, rows, x0, x1 - x0);
 	}
 	UnLockBitMap(lock);
 	if (!told_fmt) {		// after the unlock: no OS calls while locked
@@ -2520,7 +3759,7 @@ driver_screen_cgfx::driver_screen_cgfx(Amiga_monitor_desc &m, ULONG mode_id, boo
 	// Open screen
 	the_screen = OpenScreenTags(NULL,
 		SA_DisplayID, mode_id,
-		SA_Depth, depth > 8 ? depth : 8,	// default would be a 2-colour screen
+		SA_Depth, sa_depth(depth),
 		SA_Title, (ULONG)GetString(STR_WINDOW_TITLE),
 		SA_Quiet, true,
 		SA_Exclusive, true,
@@ -2609,6 +3848,11 @@ driver_screen_cgfx::driver_screen_cgfx(Amiga_monitor_desc &m, ULONG mode_id, boo
 	}
 
 	monitor.set_mac_frame_base(frame_base);
+	{
+		const video_mode &cm = monitor.get_current_mode();
+		QDAccelSetDirect(the_screen->RastPort.BitMap, frame_base, cm.bytes_per_row, cm.x, cm.y,
+			1 << cm.depth);
+	}
 
 	init_ok = true;
 }
@@ -2631,6 +3875,7 @@ void driver_screen_cgfx::check()
 
 driver_screen_cgfx::~driver_screen_cgfx()
 {
+	QDAccelClear();
 	D(bug("~driver_screen_cgfx/%ld: \n", __LINE__));
 
 	if (pin) {

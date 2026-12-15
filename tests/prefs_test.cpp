@@ -56,6 +56,7 @@ int assistant_gadtools(struct settings *, save_func) { return AS_UNAVAILABLE; }
 int precheck(const struct settings *, struct problem *, int) { return 0; }
 int precheck_hard_count(const struct problem *, int) { return 0; }
 void precheck_text(const struct problem *, int, int, char *out, int) { out[0] = 0; }
+void precheck_confirmed(const struct problem *, int) {}
 }
 bool PrefsIsFirstRun(void) { return false; }
 bool PrefsLoadConfig(const char *) { return true; }
@@ -77,6 +78,21 @@ int main()
 	CHECK(a.agent == 0);					/* the prefs core supplies the default (true) */
 	CHECK(strcmp(a.config, "Default") == 0);
 
+	/* idlewait -> idlesleep: an old file's "idlewait false" is not read, and Save drops it */
+	items.clear();
+	PrefsReplaceBool("idlesleep", true);		/* the default from prefs_items.cpp */
+	PrefsReplaceBool("idlewait", false);		/* what every saved 0.2.1 file holds */
+	load(&a);
+	CHECK(a.idlewait == 1);
+	save(&a);
+	CHECK(find("idlewait", 0) < 0 && PrefsFindBool("idlesleep"));
+	a.idlewait = 0;					/* unticked by the user: kept */
+	save(&a);
+	load(&b);
+	CHECK(b.idlewait == 0 && !PrefsFindBool("idlesleep") && find("idlesleep", 0) >= 0);
+	items.clear();
+	saves = 0;
+
 	/* a full settings value survives apply -> save -> load */
 	memset(&a, 0, sizeof a);
 	strcpy(a.rom, "Work:ROMs/Quadra.ROM");
@@ -90,7 +106,7 @@ int main()
 	strcpy(a.screen, "scr/50051000");
 	a.memory_mb = 64; a.sound = SOUND_PAULA; a.agent = 1;
 	a.modeswitch = a.idlewait = a.remote = 1;
-	a.clipboard = a.appdrop = 1;
+	a.clipboard = a.appdrop = a.wheel = a.scale2x = 1;
 	strcpy(a.config, "Mac8");
 	save(&a);
 	CHECK(saves == 1);
@@ -102,7 +118,7 @@ int main()
 	CHECK(b.memory_mb == 64 && b.sound == SOUND_PAULA && b.agent == 1);
 	CHECK(PrefsFindString("sound") == NULL);		/* Paula = no item */
 	CHECK(b.modeswitch == 1 && b.idlewait == 1 && b.remote == 1);
-	CHECK(b.clipboard == 1 && b.appdrop == 1);
+	CHECK(b.clipboard == 1 && b.appdrop == 1 && b.wheel == 1 && b.scale2x == 1);
 	CHECK(strcmp(b.config, "Mac8") == 0);
 	CHECK(!PrefsFindBool("assistant"));
 
@@ -130,7 +146,7 @@ int main()
 	}
 
 	/* switches off and fields cleared are really cleared; disk order follows the list */
-	a.sound = SOUND_OFF; a.agent = 0; a.modeswitch = a.idlewait = a.remote = 0; a.clipboard = a.appdrop = 0; a.floppy[0] = 0; a.shared[0] = 0; a.ether[0] = 0;
+	a.sound = SOUND_OFF; a.agent = 0; a.modeswitch = a.idlewait = a.remote = 0; a.clipboard = a.appdrop = a.wheel = a.scale2x = 0; a.floppy[0] = 0; a.shared[0] = 0; a.ether[0] = 0;
 	strcpy(a.disks[0], "Work:Mac/Data.hdf"); strcpy(a.disks[1], "Work:Mac/System.hdf");
 	a.disk_count = 2;
 	apply(&a);
@@ -138,6 +154,8 @@ int main()
 	CHECK(b.sound == SOUND_OFF && b.agent == 0);
 	CHECK(b.modeswitch == 0 && b.idlewait == 0 && b.remote == 0);
 	CHECK(b.clipboard == 0 && b.appdrop == 0 && !PrefsFindBool("clipboard") && !PrefsFindBool("appdrop"));
+	CHECK(b.wheel == 0 && !PrefsFindBool("wheel"));
+	CHECK(b.scale2x == 0 && !PrefsFindBool("scale2x"));
 	CHECK(b.floppy[0] == 0 && b.shared[0] == 0 && b.ether[0] == 0);
 	CHECK(b.disk_count == 2 && strcmp(b.disks[0], "Work:Mac/Data.hdf") == 0);
 	CHECK(PrefsFindString("disk", 2) == NULL);		/* the third disk item is gone */
@@ -170,6 +188,14 @@ int main()
 		CHECK(ahi_pref_parse("ahi/0x10002", &id) && id == 0x10002UL);
 		CHECK(ahi_pref_parse("ahi/$10002", &id) && id == 0x10002UL);
 		CHECK(ahi_pref_parse("ahi/zzz", &id) && id == 0);
+		/* the drivers whose hardware is checked before AHI_AllocAudio */
+		CHECK(ahi_driver_hardware("zz9000ax") == AHI_HW_ZZ9000AX);
+		CHECK(ahi_driver_hardware("ZZ9000AX") == AHI_HW_ZZ9000AX);
+		CHECK(ahi_driver_hardware("zz9000ax2") == AHI_HW_ANY);
+		CHECK(ahi_driver_hardware("zz9000") == AHI_HW_ANY);
+		CHECK(ahi_driver_hardware("amigus") == AHI_HW_ANY);
+		CHECK(ahi_driver_hardware("") == AHI_HW_ANY);
+		CHECK(ahi_driver_hardware(NULL) == AHI_HW_ANY);
 		CHECK(!ahi_pref_parse("paula", &id) && !ahi_pref_parse("", &id) && !ahi_pref_parse(NULL, &id));
 	}
 	a.sound = SOUND_PAULA;

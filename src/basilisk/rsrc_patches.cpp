@@ -32,6 +32,9 @@
 #include "hwpatch.h"
 #ifdef __amigaos__
 #include "super.h"
+#include "keylayout.h"
+extern int KeyLayoutChosen;				// main_amiga.cpp
+extern volatile int KeyLayoutMac;
 #endif
 
 #if ENABLE_MON
@@ -52,8 +55,14 @@ extern "C" void mlog(const char *, ...);
 
 static uint32 find_rsrc_data(const uint8 *rsrc, uint32 max, const uint8 *search, uint32 search_len, uint32 ofs = 0)
 {
-	while (ofs < max - search_len) {
-		if (!memcmp(rsrc + ofs, search, search_len))
+	// Same result as comparing at every offset, but only where the first byte
+	// matches: CheckLoad runs this over large resources (lpch, boot) at every boot
+	if (max <= search_len)
+		return 0;
+	const uint8 first = search[0];
+	const uint32 end = max - search_len;
+	while (ofs < end) {
+		if (rsrc[ofs] == first && !memcmp(rsrc + ofs + 1, search + 1, search_len - 1))
 			return ofs;
 		ofs++;
 	}
@@ -74,9 +83,9 @@ extern "C" void vlog(const char *, ...);
 
 static void patch_idle_time(uint8 *p, uint32 size, int n = 1)
 {
-	IDLELOG("idle patch %ld asked, pref %ld\n", (long)n, (long)(int)PrefsFindBool("idlewait"));
-	if (!PrefsFindBool("idlewait"))
-		return;
+	IDLELOG("idle patch %ld asked, pref %ld\n", (long)n, (long)(int)PrefsFindBool("idlesleep"));
+	// Patched with idlesleep off too (then it only counts): the boot timeline
+	// (profile_amiga.cpp) takes the Mac's first idle moments as "booted"
 
 	static const uint8 dat[] = {0x70, 0x03, 0xa0, 0x9f};
 	uint32 base = find_rsrc_data(p, size, dat, sizeof(dat));
@@ -89,15 +98,57 @@ static void patch_idle_time(uint8 *p, uint32 size, int n = 1)
 			*p16++ = htons(EmulOpWord(M68K_EMUL_OP_IDLE_TIME));
 			*p16 = htons(M68K_NOP);
 			FlushCodeCache(pbase + base, 4);
-			mlog("PATCH idlewait: SynchIdleTime patched (place %ld)", (long)n);
+			mlog("PATCH idlesleep: SynchIdleTime patched (place %ld)", (long)n);
 			IDLELOG("idle patch %ld APPLIED\n", (long)n);
 			D(bug("  patch %ld applied\n", (long)n));
 			return;
 		}
 	}
-	mlog("PATCH idlewait: SynchIdleTime NOT found (place %ld)", (long)n);
+	mlog("PATCH idlesleep: SynchIdleTime NOT found (place %ld)", (long)n);
 }
 
+
+#ifdef __amigaos__
+/*
+ *  Pref privinline (privinline.h): the "save SR, mask interrupts" idiom in the
+ *  ROM and in every resource the Mac loads becomes a jsr to a native routine.
+ */
+
+#include "privinline.h"
+extern "C" void PrivPushMask7(void), PrivPushMask6(void), PrivPushSet6(void);	// asm_support.asm
+static int privinline_on = -1;
+uint32 PrivInlinePlaces = 0, PrivInlineResources = 0;
+
+static uint32 privinline_do(uint8 *p, uint32 size)
+{
+	if (privinline_on < 0)
+		privinline_on = PrefsFindBool("privinline") ? 1 : 0;
+	if (!privinline_on || !p || size < 6)
+		return 0;
+	return privinline_patch(p, size, (unsigned long)PrivPushMask7, (unsigned long)PrivPushMask6, (unsigned long)PrivPushSet6);
+}
+
+// PatchROM, before its flush of the whole ROM
+uint32 PrivInlineROM(uint8 *p, uint32 size)
+{
+	return privinline_do(p, size);
+}
+
+static void PrivInlineResource(uint32 type, int16 id, uint8 *p, uint32 size)
+{
+	if (((uint32)p & 1) || size > 0x400000)
+		return;
+	uint32 n = privinline_do(p, size);
+	if (n) {
+		PrivInlinePlaces += n;
+		PrivInlineResources++;
+		FlushCodeCache(p, size);
+		char t[5] = { (char)(type >> 24), (char)(type >> 16), (char)(type >> 8), (char)type, 0 };
+		mlog("PATCH privinline: %lu place(s) in %s %ld (%lu bytes); %lu in %lu resources so far",
+			(unsigned long)n, t, (long)id, (unsigned long)size, (unsigned long)PrivInlinePlaces, (unsigned long)PrivInlineResources);
+	}
+}
+#endif
 
 /*
  *  Resource patches via vCheckLoad
@@ -108,6 +159,7 @@ void CheckLoad(uint32 type, int16 id, uint8 *p, uint32 size)
 	uint16 *p16;
 	uint32 base;
 #ifdef __amigaos__
+	PrivInlineResource(type, id, p, size);
 	if (SuperPatching)
 		SuperPatchResource(type, id, p, size);
 #endif
@@ -119,6 +171,17 @@ void CheckLoad(uint32 type, int16 id, uint8 *p, uint32 size)
 			FlushCodeCache(p, size);
 		mlog("PATCH ltlk 2: %ld SCC wait loop(s) removed", (long)n);
 	}
+	// LocalTalk (atlk 1 printer port, atlk 3 modem port): there is no SCC, so
+	// its install fails as for a port in use, and no ltlk code ever runs
+	// (Mac OS 8.1 Setup Assistant: ltlk 2 wrote to Amiga address 4, hwpatch.h)
+	if (type == FOURCC('a','t','l','k') && (id == 1 || id == 3)) {
+		const int n = hwpatch_atlk_off(p, size);
+		if (n > 0)
+			FlushCodeCache(p, size);
+		if (n >= 0)
+			mlog("PATCH atlk %ld: LocalTalk install %s", (long)id, n ? "fails (no SCC)" : "NOT recognised, left alone");
+	}
+
 	// The System installs its own SCSI Manager with ppci -16409: put ours back
 	if (type == FOURCC('p','p','c','i') && id == -16409 && scsi_dispatch_offset
 			&& PrefsFindBool("morepatches")) {
@@ -127,6 +190,21 @@ void CheckLoad(uint32 type, int16 id, uint8 *p, uint32 size)
 			(unsigned long)ReadMacInt32(0xe54), (unsigned long)ours);
 		WriteMacInt32(0xe54, ours);		// toolbox trap table, $A815
 	}
+
+#ifdef __amigaos__
+	// Keyboard layout of the Roman script: the one of the Amiga keymap (keylayout.h).
+	if (type == FOURCC('i','t','l','b') && id == 0 && size >= KL_ITLB_KEYS + 2) {
+		const int was = (int16)((p[KL_ITLB_KEYS] << 8) | p[KL_ITLB_KEYS + 1]);
+		const int now = kl_itlb_keys(was, KeyLayoutChosen);
+		if (now != was) {
+			p[KL_ITLB_KEYS] = now >> 8;
+			p[KL_ITLB_KEYS + 1] = now;
+		}
+		KeyLayoutMac = now;
+		mlog("PATCH itlb 0: keyboard layout KCHR %ld%s (System file: %ld)", (long)now,
+			now != was ? " from the Amiga keymap" : "", (long)was);
+	}
+#endif
 
 	// Appearance Extension: its dialog filter reads a NIL window, which a real
 	// Mac survives by luck of its ROM address and Amitosh does not (PPP crash)

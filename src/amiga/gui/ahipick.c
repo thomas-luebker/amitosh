@@ -8,6 +8,10 @@
  *  hardware is touched, but AHI scans its drivers when the requester lists the
  *  modes). If the emulator itself has it open already (AHIBase is set), that
  *  base is used and left alone.
+ *
+ *  ahi_mode_problem says whether a mode can be used before anything allocates
+ *  it: the emulator asks before AHI_AllocAudio, and the mode requester hides
+ *  the modes it rejects.
  */
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -19,7 +23,10 @@
 #include <proto/dos.h>
 #include <proto/ahi.h>
 #include <intuition/intuition.h>
+#include <libraries/configvars.h>
+#include <utility/hooks.h>
 #include <proto/intuition.h>
+#include <proto/expansion.h>
 #include <clib/alib_protos.h>
 #include <stdio.h>
 #include <string.h>
@@ -85,6 +92,67 @@ static void close_ahi(struct ahiopen *o)
 	}
 }
 
+/* The MNT ZZ9000 (Zorro III, Zorro II) and its register with the "AX present" strap in
+   bit 0 (ZZ_REG_AUDIO_CONFIG, as ZZDiag shows it and zz9000ax.audio tests it) */
+#define ZZ9000_MANUFACTURER 0x6d6e
+#define ZZ9000_PRODUCT_Z2   3
+#define ZZ9000_PRODUCT_Z3   4
+#define ZZ_REG_AUDIO_CONFIG 0xF4
+
+/* 1 = a ZZ9000 with the ZZ9000AX sound module. Asked once: cards do not come and go */
+static int zz9000ax_present(void)
+{
+	static int known = -1;
+	struct ExpansionBase *ExpansionBase;
+	struct ConfigDev *cd;
+
+	if (known >= 0)
+		return known;
+	known = 0;
+	if (!(ExpansionBase = (struct ExpansionBase *)OpenLibrary((STRPTR)"expansion.library", 0)))
+		return known;
+	cd = FindConfigDev(NULL, ZZ9000_MANUFACTURER, ZZ9000_PRODUCT_Z3);
+	if (!cd)
+		cd = FindConfigDev(NULL, ZZ9000_MANUFACTURER, ZZ9000_PRODUCT_Z2);
+	if (cd && cd->cd_BoardAddr)
+		known = (*(volatile UWORD *)((UBYTE *)cd->cd_BoardAddr + ZZ_REG_AUDIO_CONFIG) & 1) != 0;
+	CloseLibrary((struct Library *)ExpansionBase);
+	return known;
+}
+
+const char *ahi_mode_problem(unsigned long id)
+{
+	static char why[200];
+	struct ahiopen o;
+	char driver[40];
+	ULONG known;
+
+	if (!open_ahi(&o))
+		return "ahi.device could not be opened (is AHI installed?)";
+	/* Only the mode database and the driver's library base: no AHI_AllocAudio, so the
+	   driver does not look for its hardware here */
+	driver[0] = 0;
+	known = AHI_GetAudioAttrs(id, NULL, AHIDB_Driver, (ULONG)driver, AHIDB_BufferLen, sizeof(driver), TAG_END);
+	close_ahi(&o);
+	if (!known || !driver[0]) {
+		if (id == AHI_DEFAULT_ID)
+			return "the AHI preferences name no default mode, or one that is not installed";
+		snprintf(why, sizeof(why), "AHI has no audio mode %08lx (its driver is not installed, or the "
+			"mode was chosen on another Amiga)", id);
+		return why;
+	}
+	switch (ahi_driver_hardware(driver)) {
+	case AHI_HW_ZZ9000AX:
+		if (!zz9000ax_present()) {
+			snprintf(why, sizeof(why), "the mode belongs to the ZZ9000AX sound module (driver %.30s), "
+				"and this Amiga has no ZZ9000AX", driver);
+			return why;
+		}
+		break;
+	}
+	return NULL;
+}
+
 void ahi_mode_label(unsigned long id, char *out, int outlen)
 {
 	struct ahiopen o;
@@ -99,7 +167,9 @@ void ahi_mode_label(unsigned long id, char *out, int outlen)
 		AHI_GetAudioAttrs(id, NULL, AHIDB_Name, (ULONG)name, AHIDB_BufferLen, sizeof(name), TAG_END);
 		close_ahi(&o);
 	}
-	if (name[0])
+	if (name[0] && ahi_mode_problem(id))		/* in front: the field cuts long names */
+		snprintf(out, outlen, "No hardware: %s", name);
+	else if (name[0])
 		snprintf(out, outlen, "%s", name);
 	else
 		snprintf(out, outlen, "Mode %08lx (not found)", id);
@@ -114,10 +184,20 @@ static void notice(void *window, const char *text)
 	EasyRequestArgs((struct Window *)window, &es, NULL, args);
 }
 
+/* AHIR_FilterFunc (called through HookEntry): list only the modes that can be used.
+   Message = the mode ID */
+static ULONG mode_filter(struct Hook *h, APTR req, APTR id)
+{
+	(void)h;
+	(void)req;
+	return ahi_mode_problem((unsigned long)id) == NULL;
+}
+
 int ahi_pick(void *window, unsigned long *id)
 {
 	struct ahiopen o;
 	struct AHIAudioModeRequester *req;
+	struct Hook filter;
 	int chosen = 0;
 
 	if (!open_ahi(&o)) {
@@ -125,8 +205,12 @@ int ahi_pick(void *window, unsigned long *id)
 			"Sound stays on Paula.");
 		return 0;
 	}
+	memset(&filter, 0, sizeof(filter));
+	filter.h_Entry = (HOOKFUNC)HookEntry;
+	filter.h_SubEntry = (HOOKFUNC)mode_filter;
 	req = AHI_AllocAudioRequest(
 		AHIR_Window, (ULONG)window,
+		AHIR_FilterFunc, (ULONG)&filter,
 		AHIR_SleepWindow, window != NULL,
 		AHIR_TitleText, (ULONG)"Sound mode for the Mac",
 		AHIR_InitialAudioID, *id == AHI_DEFAULT_ID ? AHI_INVALID_ID : *id,

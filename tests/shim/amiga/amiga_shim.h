@@ -31,20 +31,56 @@ extern int shim_has_fast;
 extern unsigned long shim_fast_free, shim_fast_largest, shim_copyback;
 extern const char *shim_device;			/* the one exec device that "exists" */
 
+#define EXCLUSIVE_LOCK (-1)
+#define ERROR_OBJECT_IN_USE 202
+#define ERROR_OBJECT_NOT_FOUND 205
+#define ERROR_OBJECT_WRONG_TYPE 212
+#define ERROR_DEVICE_NOT_MOUNTED 218
+#define ERROR_READ_PROTECTED 224
+extern const char *shim_inuse;			/* the one file "another program" has open */
+extern int shim_inuse_err;				/* what opening it fails with: 0 = shared open works */
+extern const char *shim_noread;			/* the one file that is read-protected */
+static long shim_ioerr;
+static inline long IoErr(void) { return shim_ioerr; }
 static inline APTR FindTask(const char *n) { static struct Process p; (void)n; return &p; }
 static inline BPTR Lock(STRPTR path, int mode)
 {
-	struct stat st; (void)mode;
-	return stat((const char *)path, &st) == 0 ? 1 : 0;
+	struct stat st;
+	if (stat((const char *)path, &st) != 0) {
+		shim_ioerr = strchr((const char *)path, ':') ? ERROR_DEVICE_NOT_MOUNTED : ERROR_OBJECT_NOT_FOUND;
+		return 0;
+	}
+	if (mode == EXCLUSIVE_LOCK && shim_inuse && strcmp(shim_inuse, (const char *)path) == 0) {
+		shim_ioerr = ERROR_OBJECT_IN_USE;
+		return 0;
+	}
+	return 1;
 }
 static inline void UnLock(BPTR l) { (void)l; }
 #define MODE_OLDFILE 1005
 #define OFFSET_BEGINNING (-1)
+#define OFFSET_CURRENT 0
+#define OFFSET_END 1
 struct DateStamp { long ds_Days, ds_Minute, ds_Tick; };
 extern long shim_seek_ticks;			/* how long a read after a seek "takes" */
 static long shim_now;
-static inline BPTR Open(STRPTR p, long m) { (void)m; return (BPTR)fopen((const char *)p, "rb"); }
-static inline long Seek(BPTR f, long pos, long m) { (void)m; return fseek((FILE *)f, pos, SEEK_SET) ? -1 : 0; }
+static inline BPTR Open(STRPTR p, long m)
+{
+	struct stat st;
+	(void)m;
+	if (stat((const char *)p, &st) == 0 && S_ISDIR(st.st_mode)) { shim_ioerr = ERROR_OBJECT_WRONG_TYPE; return 0; }
+	if (shim_inuse && shim_inuse_err && strcmp(shim_inuse, (const char *)p) == 0) { shim_ioerr = shim_inuse_err; return 0; }
+	if (shim_noread && strcmp(shim_noread, (const char *)p) == 0) { shim_ioerr = ERROR_READ_PROTECTED; return 0; }
+	return (BPTR)fopen((const char *)p, "rb");
+}
+/* AmigaDOS Seek: returns the position before the move */
+static inline long Seek(BPTR f, long pos, long m)
+{
+	long old = ftell((FILE *)f);
+	if (fseek((FILE *)f, pos, m == OFFSET_END ? SEEK_END : m == OFFSET_CURRENT ? SEEK_CUR : SEEK_SET))
+		return -1;
+	return old;
+}
 static inline long Read(BPTR f, void *buf, long n) { shim_now += shim_seek_ticks; return (long)fread(buf, 1, n, (FILE *)f); }
 static inline void Close(BPTR f) { fclose((FILE *)f); }
 static inline void DateStamp(struct DateStamp *d) { d->ds_Days = 0; d->ds_Minute = shim_now / 3000; d->ds_Tick = shim_now % 3000; }

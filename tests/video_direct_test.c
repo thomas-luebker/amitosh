@@ -157,6 +157,73 @@ static void test_probe(void)
 	CHECK(!vd_band_probe(a, b, 32, 30, 16, 0));
 }
 
+/* vd_same, vd_same_bytes: every position of a difference, every length */
+static void test_same(void)
+{
+	vd_u32 a[40], b[40];
+	vd_u8 *ab = (vd_u8 *)a, *bb = (vd_u8 *)b;
+	unsigned n, i, bad = 0;
+	for (i = 0; i < 40; i++)
+		a[i] = b[i] = 0x12345678u + i;
+	for (n = 0; n <= 40; n++) {
+		if (!vd_same(a, b, n))
+			bad++;
+		for (i = 0; i < n; i++) {
+			b[i] ^= 0x100;
+			if (vd_same(a, b, n))
+				bad++;
+			if (!vd_same(a, b, i))		/* the difference just past the end */
+				bad++;
+			b[i] ^= 0x100;
+		}
+	}
+	CHECK(bad == 0);
+	for (n = 0; n <= 160; n++) {
+		if (!vd_same_bytes(ab, bb, n))
+			bad++;
+		for (i = 0; i < n; i++) {
+			bb[i] ^= 1;
+			if (vd_same_bytes(ab, bb, n))
+				bad++;
+			bb[i] ^= 1;
+		}
+	}
+	CHECK(bad == 0);
+}
+
+/* vd_byte_span: pixel columns to whole longs of a row */
+static void test_span(void)
+{
+	unsigned b0, b1;
+	vd_byte_span(0, 800, 4, 1600, &b0, &b1);		/* 16 bit, the whole row */
+	CHECK(b0 == 0 && b1 == 1600);
+	vd_byte_span(100, 132, 4, 1600, &b0, &b1);		/* a cursor: 200..264 */
+	CHECK(b0 == 200 && b1 == 264);
+	vd_byte_span(101, 131, 4, 1600, &b0, &b1);		/* odd: widened to longs */
+	CHECK(b0 == 200 && b1 == 264);
+	vd_byte_span(790, 830, 4, 1600, &b0, &b1);		/* clipped to the row */
+	CHECK(b0 == 1580 && b1 == 1600);
+	vd_byte_span(9, 10, 0, 100, &b0, &b1);			/* 1 bit: pixel 9 is in byte 1 */
+	CHECK(b0 == 0 && b1 == 4);
+	vd_byte_span(40, 41, 0, 100, &b0, &b1);			/* byte 5 */
+	CHECK(b0 == 4 && b1 == 8);
+	vd_byte_span(3, 5, 5, 3200, &b0, &b1);			/* 32 bit */
+	CHECK(b0 == 12 && b1 == 20);
+	vd_byte_span(1000, 1100, 3, 640, &b0, &b1);		/* outside: empty */
+	CHECK(b0 == b1);
+	/* pixel columns back from the bytes are exact for every depth below 8 bits */
+	{
+		unsigned d, x, bad = 0;
+		for (d = 0; d <= 5; d++)
+			for (x = 0; x < 300; x++) {
+				vd_byte_span(x, x + 7, d, 4096, &b0, &b1);
+				if ((b0 * 8) % (1u << d) || b0 * 8 / (1u << d) > x || b1 * 8 / (1u << d) < x + 7)
+					bad++;
+			}
+		CHECK(bad == 0);
+	}
+}
+
 int main(void)
 {
 	CHECK(vd_pitch_ok(640, 640, 1));
@@ -169,6 +236,8 @@ int main(void)
 	test_rows();
 	test_diff();
 	test_probe();
+	test_same();
+	test_span();
 	printf("video_direct: %d checks, %d failures\n", checks, fails);
 	return fails != 0;
 }

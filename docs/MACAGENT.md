@@ -87,6 +87,12 @@ of the Mac volume "Amiga" is then virtual (`extfs_amiga.cpp`, logic in `vroot.h`
   disk have no volume there, so nothing waits for an empty floppy or CD drive, and paths are touched with requesters
   suppressed. The list is read again at most every half second and the root's modification date moves when it changes;
   the Finder (8.0 in FS-UAE) still shows a new or renamed drive only after the window is closed and opened again.
+* a CD drive mounted from `DEVS:DOSDrivers` whose handler nobody has started yet (no `Info`, no access to `CD0:`
+  since the boot) has no volume either, though a disc is in it. At the start Amitosh starts the handlers of such CD
+  file systems once (DOS type `CD..`: `CD01` of CDFileSystem, `CDFS`, ...; a `Lock` on `CD0:` with requesters off,
+  as `Info` would), so the CD is listed. CDs are read-only: the Finder says the disk is locked. Other idle handlers
+  (a network share could wait for its server) are left alone. The log names the volumes and the idle file system
+  devices whenever the list changes (`EXTFS volumes: ...; idle: SMB0:(...)`).
 * names are made HFS-safe: at most 31 characters, no control characters, a leading `.` becomes `_`; equal names
   (two floppies called `Empty`) get ` 2`, ` 3`, ... and are then reached through their device (`DF1:`), not the volume name.
 * the entries of the `Shared` drawer next to Amitosh (`PROGDIR:Shared`, or `PROGDIR:/Shared` for a CPU build) are listed
@@ -145,7 +151,7 @@ not yet on a running guest.
 * **Phases**: `alu` (dependency chain: add, sub, mulu.w, shifts, divu.w, eor, ror), `fpu` (fmul,
   fdiv, fadd, fsub dependent chain; skipped when Gestalt `'fpu '` says no), `memcpy`, `memset`,
   `read` (MOVE.L loops, add chain), QuickDraw `rect` (PaintRect+FillRect 200x200), `copybits`
-  (256x256), `scroll` (ScrollRect 400x300), `text` (DrawString), File Manager `fwrite` / `fread`
+  (256x128 inside the window; until 0.2.4 a 256x256 copy whose destination lay outside the window), `scroll` (ScrollRect 400x300), `text` (DrawString), File Manager `fwrite` / `fread`
   (4 MB file in 64 KB blocks on the boot volume, falling back to the default volume; creates and
   deletes `Amitosh Control Temp`; the Mac file cache may serve reads).
 * **No rate maths on the Mac.** It only prints raw numbers. The whole suite runs **3 times** in one
@@ -209,6 +215,7 @@ Emu68 print a register dump, about 19 ms per call in the tester's 0.1.19 log, ag
 | 18 | write the Amiga file of a GET | a0 = bytes, d1, d2, d3, d4 as above (offset 0 creates) | d0 = bytes, negative error |
 | 19 | remote control switch | d1 = 0 off, 1 on, 2 ask | d0 = state, -2 = pref `remote` is off |
 | 20 | task time (0.2.1, not for applications) | | d0 = 0. Called by the host's own Notification Manager response procedure (`TaskTimeNM`, rom_patches.cpp) so that drag and drop can mount images at Mac task time; works with pref `agent` off. See "Drag and drop" below |
+| 21 | Send report (0.2.2) | | d0 = 0. Only sets a flag: the presenter process starts report.c's worker, which writes `SYS:Amitosh-Report.lha` and shows where it is in an Amiga requester. Amitosh Control's "Send report" button (Info tab, key `s`) |
 
 Mac code never names an Amiga path in 15..18: it only holds the id of a transfer that the Amiga side asked for.
 
@@ -376,7 +383,7 @@ touching it. Everything is a one-line request and a reply file, never interactiv
 | Setting | Effect |
 |---|---|
 | pref `agent false` | everything off: no host channel, no marker, no command file is read. Mac software can turn nothing on |
-| pref `agent true` (default), `remote false` (default) | only `STATUS` and `DIAG` are answered (the user's own diagnostic report) |
+| pref `agent true` (default), `remote false` (default) | only `STATUS`, `DIAG` and `REPORT` are answered (the user's own diagnostic report) |
 | pref `remote true` | all verbs below. The "Remote: On/Off" button on Amitosh Control's Agent tab can pause them (stored as the file `Amitosh Agent Off` in the shared drawer); it is greyed out when `remote` is off |
 
 Add `remote true` to the preferences file; there is no settings-window checkbox yet. AmitoshAgent is a separate,
@@ -399,14 +406,16 @@ Host verbs (executed by a process of their own, also while the Mac boots or hang
 | Verb | Does |
 |---|---|
 | `STATUS` | `key=value`: Mac started, ticks and interrupts per second (0 = hung), System version, current application, last system error, ROM, screen, memory, remote and agent state |
+| `REPORT` | Send report, as the settings-window button: `SYS:Amitosh-Report.lha` (drawer `SYS:Amitosh-Report` without LhA) with `README.txt`, `machine.txt`, the host logs, the Mac log, `Amitosh.crash`, `Amitosh-Freeze.txt`, the prefs. Reply `OK` and the text the user would see. No ROM, no disk images, no PRAM |
 | `DIAG <drawer>` | writes `screenshot.png`, `info.txt`, `prefs.txt`, `mac.log`, `host.log` (missing when logging is off, `ENV:Amitosh-NoLog`), `ui.txt`, `report.txt`; with AmitoshAgent answering also `sysinfo.txt`, `processes.txt`, `volumes.txt`. No ROM, no disk images (paths of them appear in `prefs.txt`) |
 | `SHOT <file>` | the Mac screen as PNG (all depths) |
 | `MOVE x y`, `CLICK x y [button] [count]`, `DRAG x1 y1 x2 y2`, `BUTTON n 0\|1` | mouse. The reply carries `ticks=N`: 0 means the Mac is not processing input |
-| `KEY cmd+shift+3`, `KEYDOWN k`, `KEYUP k`, `TEXT "..."` | keyboard. `TEXT` assumes a US layout in the Mac (use `TYPE` otherwise) |
+| `KEY cmd+shift+3`, `KEYDOWN k`, `KEYUP k`, `TEXT "..."` | keyboard. `TEXT` assumes a US layout in the Mac (use `TYPE` otherwise). The Mac layout follows the Amiga keymap (pref `keylayout`), so on an Amiga with a German keymap `TEXT` types y for z |
 | `UI [app]` | windows, controls (buttons, check boxes, scroll bars) and menus of an application |
 | `UICLICK window control [app]` | click a control by title (substring match; `""` = any window) |
 | `MENU menu item [app]` | by command key when the item has one, else pulls the menu down and moves until the menu definition reports that item |
 | `QUITEMU` | quit the emulator |
+| `SHUTMAC` | ask the Mac for Special > Shut Down (applications ask about unsaved documents); the emulator quits when the Mac is off, as with "Shut down Mac" in the quit requester |
 
 `UI` reads the Mac's own structures in the 60 Hz interrupt or idle hook, in the context of whichever application is
 current then (`app` waits for that one by name). When none becomes current within 2 s (hang) memory is read as it

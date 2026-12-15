@@ -9,6 +9,8 @@
  *  icon that was double-clicked, so one small program serves the main icon, both
  *  settings icons and the first-boot assistant icon. One icon per configuration:
  *  duplicate the Amitosh icon and set the tool type CONFIG=<name>.
+ *  A project icon whose default tool is this program (a Mac disk image, def_hfv.info)
+ *  becomes BOOT="<path of the image>": started with it, or mounted into the running Amitosh.
  */
 #include <exec/types.h>
 #include <exec/execbase.h>
@@ -24,6 +26,7 @@
 #include <proto/intuition.h>
 #include <string.h>
 
+static const char verstag[] __attribute__((used)) = "$VER: Amitosh 0.2.4 (16.12.2026)";	/* also AMITOSH_VERSION in main_amiga.cpp */
 extern struct ExecBase *SysBase;
 struct Library *IconBase;
 struct IntuitionBase *IntuitionBase;
@@ -105,7 +108,7 @@ static void complain(const char *line)
 
 int main(int argc, char **argv)
 {
-	char line[300], args[200], *cpu;
+	char line[900], args[600], *cpu;
 	struct Process *me = (struct Process *)FindTask(NULL);
 	LONG rc;
 	int i;
@@ -159,6 +162,18 @@ int main(int argc, char **argv)
 					}
 				}
 				FreeDiskObject(icon);
+			}
+		}
+		if (wb->sm_NumArgs >= 2 && wb->sm_ArgList[1].wa_Lock) {
+			/* a double-clicked project (a disk image): its full path */
+			char path[300];
+			if (NameFromLock(wb->sm_ArgList[1].wa_Lock, (STRPTR)path, sizeof(path)) &&
+			    (!wb->sm_ArgList[1].wa_Name || !wb->sm_ArgList[1].wa_Name[0] ||
+			     AddPart((STRPTR)path, wb->sm_ArgList[1].wa_Name, sizeof(path))) &&
+			    !strchr(path, '"') && strlen(args) + strlen(path) + 10 < sizeof(args)) {
+				add_word(args, sizeof(args), "BOOT=\"");
+				strcat(args, path);
+				strcat(args, "\"");
 			}
 		}
 		CloseLibrary(IconBase);

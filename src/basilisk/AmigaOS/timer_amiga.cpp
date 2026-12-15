@@ -311,6 +311,7 @@ extern "C" void vlog(const char *, ...);
 #endif
 volatile ULONG idle_waiting = 0;			// 1 while the emulation task sleeps in idle_wait (heartbeat log)
 volatile ULONG idle_sleeps = 0;				// how often it went to sleep
+bool IdleSleepPref = true;					// pref idlesleep (the patch is in either way)
 void idle_wait(void)
 {
 	agent_idle_calls++;

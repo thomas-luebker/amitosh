@@ -85,9 +85,11 @@ uint16 ROMVersion;
 
 static uint32 find_rom_data(uint32 start, uint32 end, const uint8 *data, uint32 data_len)
 {
+	// memcmp only where the first byte matches: some searches cover the whole ROM
 	uint32 ofs = start;
+	const uint8 first = data[0];
 	while (ofs < end) {
-		if (!memcmp((void *)(ROMBaseHost + ofs), data, data_len))
+		if (ROMBaseHost[ofs] == first && !memcmp((void *)(ROMBaseHost + ofs + 1), data + 1, data_len - 1))
 			return ofs;
 		ofs++;
 	}
@@ -340,6 +342,134 @@ static void copy_stub(uint32 offset, const uint8 *stub, uint32 size)
 		}
 	}
 }
+
+// Amitosh: ask the Finder to shut down, as Special > Shut Down: Apple event 'FNDR' 'shut' sent
+// with kAENoReply + kAECanInteract (the Finder quits the applications, which ask about unsaved
+// documents). ShutDwnPower when no Apple event can be sent (it does not ask the applications).
+// Called from the task time response procedure (PatchROM), 176 bytes at sony_offset + 0xd40.
+// Assembled with vasmm68k_mot -Fbin from:
+//   ; Mac routine: ask the Finder to shut down (Apple event 'FNDR' 'shut', as Special > Shut Down).
+//   ; If an Apple event call fails: ShutDwnPower. Preserves a2-a6/d3-d7 (Pascal toolbox calls).
+//     link  a6,#-28      ; -8 target, -16 event, -24 reply, -28 signature
+//     move.l  #'MACS',-28(a6)
+//     clr.w  -(sp)      ; AECreateDesc('sign', &sig, 4, &target)
+//     move.l  #'sign',-(sp)
+//     pea  -28(a6)
+//     pea  4.w
+//     pea  -8(a6)
+//     move.w  #$0825,d0
+//     dc.w  $a816      ; _Pack8
+//     move.w  (sp)+,d0
+//     bne.s  power
+//     clr.w  -(sp)      ; AECreateAppleEvent('FNDR', 'shut', &target, -1, 0, &event)
+//     move.l  #'FNDR',-(sp)
+//     move.l  #'shut',-(sp)
+//     pea  -8(a6)
+//     move.w  #-1,-(sp)
+//     clr.l  -(sp)
+//     pea  -16(a6)
+//     move.w  #$0b14,d0
+//     dc.w  $a816
+//     move.w  (sp)+,d0
+//     bne.s  freetarget
+//     clr.w  -(sp)      ; AESend(&event, &reply, kAENoReply + kAECanInteract, normal, default, nil, nil)
+//     pea  -16(a6)
+//     pea  -24(a6)
+//     pea  $71.w      ; kAENoReply + kAEAlwaysInteract + kAECanSwitchLayer
+//     clr.w  -(sp)
+//     pea  -1.w
+//     clr.l  -(sp)
+//     clr.l  -(sp)
+//     move.w  #$0d17,d0
+//     dc.w  $a816
+//     move.w  (sp)+,-(sp)    ; keep AESend's result on the stack
+//     clr.w  -(sp)      ; AEDisposeDesc(&event)
+//     pea  -16(a6)
+//     move.w  #$0204,d0
+//     dc.w  $a816
+//     addq.l  #2,sp
+//     clr.w  -(sp)      ; AEDisposeDesc(&target)
+//     pea  -8(a6)
+//     move.w  #$0204,d0
+//     dc.w  $a816
+//     addq.l  #2,sp
+//     move.w  (sp)+,d0    ; AESend's result
+//     bne.s  power
+//     moveq  #0,d0      ; sent: the Finder shuts down as from its menu
+//     unlk  a6
+//     rts
+//   freetarget
+//     clr.w  -(sp)
+//     pea  -8(a6)
+//     move.w  #$0204,d0
+//     dc.w  $a816
+//     addq.l  #2,sp
+//   power  move.w  #1,-(sp)    ; ShutDwnPower: no Finder to ask
+//     dc.w  $a895
+//     moveq  #1,d0
+//     unlk  a6
+//     rts
+static const uint16 finder_shutdown_code[] = {
+	0x4e56, 0xffe4, 0x2d7c, 0x4d41, 0x4353, 0xffe4, 0x4267, 0x2f3c,
+	0x7369, 0x676e, 0x486e, 0xffe4, 0x4878, 0x0004, 0x486e, 0xfff8,
+	0x303c, 0x0825, 0xa816, 0x301f, 0x667a, 0x4267, 0x2f3c, 0x464e,
+	0x4452, 0x2f3c, 0x7368, 0x7574, 0x486e, 0xfff8, 0x3f3c, 0xffff,
+	0x42a7, 0x486e, 0xfff0, 0x303c, 0x0b14, 0xa816, 0x301f, 0x6646,
+	0x4267, 0x486e, 0xfff0, 0x486e, 0xffe8, 0x4878, 0x0021, 0x4267,
+	0x4878, 0xffff, 0x42a7, 0x42a7, 0x303c, 0x0d17, 0xa816, 0x3f1f,
+	0x4267, 0x486e, 0xfff0, 0x303c, 0x0204, 0xa816, 0x548f, 0x4267,
+	0x486e, 0xfff8, 0x303c, 0x0204, 0xa816, 0x548f, 0x301f, 0x6614,
+	0x7000, 0x4e5e, 0x4e75, 0x4267, 0x486e, 0xfff8, 0x303c, 0x0204,
+	0xa816, 0x548f, 0x3f3c, 0x0001, 0xa895, 0x7001, 0x4e5e, 0x4e75,
+};
+
+// Amitosh: 90 bytes at sony_offset + 0xca4 (after the task time NMRec), called before
+// finder_shutdown_code by the task time response procedure (PatchROM).
+// Assembled with vasmm68k_mot -Fbin from:
+//   ; Mac routine: bring the Finder to the front (before the Apple event routine).
+//   ; With the Finder in front it shuts down as from its own menu; from behind another application
+//   ; it did nothing after an earlier Shut Down had been cancelled (Amigo, Mac OS 8.0, 2026-12-09).
+//     link  a6,#-68      ; -8 psn, -68 ProcessInfoRec (60 bytes)
+//     clr.l  -8(a6)      ; kNoProcess
+//     clr.l  -4(a6)
+//   nextp  clr.w  -(sp)      ; GetNextProcess(&psn)
+//     pea  -8(a6)
+//     move.w  #$0038,-(sp)
+//     dc.w  $a88f      ; _OSDispatch
+//     tst.w  (sp)+
+//     bne.s  done
+//     moveq  #60,d0
+//     move.l  d0,-68(a6)    ; processInfoLength
+//     clr.l  -64(a6)      ; processName: none
+//     clr.l  -12(a6)      ; processAppSpec: none
+//     clr.w  -(sp)      ; GetProcessInformation(&psn, &info)
+//     pea  -8(a6)
+//     pea  -68(a6)
+//     move.w  #$003a,-(sp)
+//     dc.w  $a88f
+//     tst.w  (sp)+
+//     bne.s  nextp
+//     cmpi.l  #'MACS',-48(a6)    ; processSignature
+//     bne.s  nextp
+//     clr.w  -(sp)      ; SetFrontProcess(&psn)
+//     pea  -8(a6)
+//     move.w  #$003b,-(sp)
+//     dc.w  $a88f
+//     addq.l  #2,sp
+//   done  unlk  a6
+//     rts
+static const uint16 finder_front_code[] = {
+	0x4e56, 0xffbc, 0x42ae, 0xfff8, 0x42ae, 0xfffc, 0x4267, 0x486e,
+	0xfff8, 0x3f3c, 0x0038, 0xa88f, 0x4a5f, 0x663a, 0x703c, 0x2d40,
+	0xffbc, 0x42ae, 0xffc0, 0x42ae, 0xfff4, 0x4267, 0x486e, 0xfff8,
+	0x486e, 0xffbc, 0x3f3c, 0x003a, 0xa88f, 0x4a5f, 0x66ce, 0x0cae,
+	0x4d41, 0x4353, 0xffd0, 0x66c4, 0x4267, 0x486e, 0xfff8, 0x3f3c,
+	0x003b, 0xa88f, 0x548f, 0x4e5e, 0x4e75,
+};
+
+// both must fit where PatchROM puts them (before the GetScrap patch at 0xd00, the flush blobs at 0xe00)
+typedef char finder_front_fits[sizeof(finder_front_code) <= 0xd00 - 0xca4 ? 1 : -1];
+typedef char finder_shutdown_fits[sizeof(finder_shutdown_code) <= 0xe00 - 0xd40 ? 1 : -1];
 
 static const uint8 sony_driver[] = {	// Replacement for .Sony driver
 	// Driver header
@@ -707,6 +837,8 @@ static const uint8 bout_driver[] = {	// .BOut driver header
  */
 
 #ifdef __amigaos__
+#include <exec/execbase.h>
+extern "C" void hlog(const char *, ...);
 extern "C" {
 	extern uint8 FlushBlobStart[], FlushBlobEnd[];
 	extern volatile uint32 FlushCounts[];
@@ -728,6 +860,21 @@ static void install_flush_blob(uint32 copy, uint32 old_hwpriv)
 	p[0] = htonl((uint32)SysBase);
 	p[1] = htonl((uint32)FlushCounts);
 	p[2] = htonl(old_hwpriv);
+	// Line by line up to "flushlines" bytes; -1: 4096 on a 68060, where it was
+	// measured, and off elsewhere
+	int32 lines = PrefsFindInt32("flushlines");
+	const bool is060 = (SysBase->AttnFlags & AFF_68060) != 0;
+	if (lines < 0)
+		lines = is060 ? 4096 : 0;
+	if (!(SysBase->AttnFlags & AFF_68040))
+		lines = 0;			// no cpushl before the 68040
+	*(uint16 *)(ROMBaseHost + copy + 18) = htons(is060 ? 1 : 0);
+	p[5] = htonl((uint32)lines);
+	static bool said = false;
+	if (!said) {
+		said = true;
+		hlog("INIT fastflush: ranges up to %ld bytes line by line", (long)lines);
+	}
 	FlushCodeCache(p, FlushBlobEnd - FlushBlobStart);
 }
 
@@ -2020,7 +2167,8 @@ static bool patch_rom_32(void)
 	*wp = htons(base & 0xffff);
 
 	// Amitosh: two small Mac routines for the host, in the unused rest of the .Sony driver
-	// (0xc08..0xcff; the patches above use 0xc00 and 0xd00, the flush blobs 0xe00).
+	// (0xc08..0xcff; the patches above use 0xc00 and 0xd00, the flush blobs 0xe00;
+	// finder_front_code 0xca4..0xcfd, finder_shutdown_code 0xd40..0xdef).
 	// ScrapPutProc, run with Execute68k (clip_amiga.cpp): d3 = length, d4 = type, a2 = data
 	// -> ZeroScrap(); d0 = PutScrap(d3, d4, a2). The result slot of ZeroScrap is reused by PutScrap.
 	ScrapPutProc = ROMBaseMac + sony_offset + 0xc40;
@@ -2037,7 +2185,13 @@ static bool patch_rom_32(void)
 	// notification record below with NMInstall (allowed at interrupt time). It asks for nothing
 	// (no mark, icon, sound or text), so the Notification Manager calls the response procedure
 	// at once, at task time, where the Memory Manager may be used:
-	//   PROCEDURE response(nmReqPtr: NMRecPtr) -> NMRemove(nmReqPtr); host channel function 20
+	//   PROCEDURE response(nmReqPtr: NMRecPtr) -> NMRemove(nmReqPtr); host channel function 20;
+	//   if the host answers 1 (the Amiga asked the Mac to shut down): finder_front_code and
+	//   finder_shutdown_code, the Finder's own Shut Down (the Finder brought to the front, then
+	//   its Apple event; applications ask about unsaved documents). Called
+	//   here, outside the EmulOp, so that no host code is in the middle of an EmulOp meanwhile.
+	//   (ShutDwnPower alone, tried first, switched off at once without asking SimpleText about
+	//   its unsaved document: Amigo, Mac OS 8.0, 2026-12-09.)
 	const uint32 resp = ROMBaseMac + sony_offset + 0xc60;
 	wp = (uint16 *)(ROMBaseHost + sony_offset + 0xc60);
 	*wp++ = htons(0x206f);		// movea.l	4(sp),a0
@@ -2045,9 +2199,23 @@ static bool patch_rom_32(void)
 	*wp++ = htons(0xa05f);		// _NMRemove
 	*wp++ = htons(0x7014);		// moveq	#20,d0		AGENT_FN_TASKTIME
 	*wp++ = htons(EmulOpWord(M68K_EMUL_OP_AGENT));
-	*wp++ = htons(0x205f);		// movea.l	(sp)+,a0
+	*wp++ = htons(0x4a80);		// tst.l	d0
+	*wp++ = htons(0x670c);		// beq.s	1$
+	*wp++ = htons(0x4eb9);		// jsr		finder_front_code
+	*wp++ = htons((ROMBaseMac + sony_offset + 0xca4) >> 16);
+	*wp++ = htons((ROMBaseMac + sony_offset + 0xca4) & 0xffff);
+	*wp++ = htons(0x4eb9);		// jsr		finder_shutdown_code
+	*wp++ = htons((ROMBaseMac + sony_offset + 0xd40) >> 16);
+	*wp++ = htons((ROMBaseMac + sony_offset + 0xd40) & 0xffff);
+	*wp++ = htons(0x205f);		// 1$ movea.l	(sp)+,a0
 	*wp++ = htons(0x588f);		// addq.l	#4,sp
-	*wp = htons(0x4ed0);		// jmp		(a0)
+	*wp = htons(0x4ed0);		// jmp		(a0)		(the last word before the NMRec at 0xc80)
+	wp = (uint16 *)(ROMBaseHost + sony_offset + 0xca4);	// after the NMRec, up to 0xcfd
+	for (unsigned i = 0; i < sizeof(finder_front_code) / 2; i++)
+		*wp++ = htons(finder_front_code[i]);
+	wp = (uint16 *)(ROMBaseHost + sony_offset + 0xd40);	// 0xd08..0xdff is free (GetScrap patch: 0xd00, 8 bytes)
+	for (unsigned i = 0; i < sizeof(finder_shutdown_code) / 2; i++)
+		*wp++ = htons(finder_shutdown_code[i]);
 	TaskTimeNM = ROMBaseMac + sony_offset + 0xc80;		// NMRec, 36 bytes
 	memset(ROMBaseHost + sony_offset + 0xc80, 0, 36);
 	WriteMacInt16(TaskTimeNM + 4, 8);		// qType = nmType
@@ -2074,6 +2242,11 @@ static bool patch_rom_32(void)
 	*wp = htons(0x67f4);		// beq		0x4080a294
 	return true;
 }
+
+#ifdef __amigaos__
+extern uint32 PrivInlineROM(uint8 *p, uint32 size);	// rsrc_patches.cpp
+extern "C" void hlog(const char *, ...);
+#endif
 
 bool PatchROM(void)
 {
@@ -2110,6 +2283,14 @@ bool PatchROM(void)
 		*wp = htons(EmulOpWord(M68K_EMUL_BREAK));
 #endif
 	}
+
+#ifdef __amigaos__
+	{	// pref privinline: after every other patch, so that none of them looks for the old bytes
+		const uint32 n = PrivInlineROM(ROMBaseHost, ROMSize);
+		hlog("PATCH privinline: %lu place(s) in the ROM (\"move sr,-(sp); ori #$0700,sr\" now a call without a trap)%s",
+			(unsigned long)n, PrefsFindBool("privinline") ? "" : ": off (pref privinline false)");
+	}
+#endif
 
 	// Clear caches as we loaded and patched code
 	FlushCodeCache(ROMBaseHost, ROMSize);

@@ -71,10 +71,12 @@ static void load(struct settings *s)
 		s->sound = SOUND_OFF;
 	s->agent = PrefsFindBool("agent");
 	s->modeswitch = PrefsFindBool("modeswitch");
-	s->idlewait = PrefsFindBool("idlewait");
+	s->idlewait = PrefsFindBool("idlesleep");	// on by default; "idlewait" is the old name (prefs_items.cpp)
 	s->remote = PrefsFindBool("remote");
 	s->clipboard = PrefsFindBool("clipboard");
 	s->appdrop = PrefsFindBool("appdrop");
+	s->wheel = PrefsFindBool("wheel");
+	s->scale2x = PrefsFindBool("scale2x");
 	const char *config = PrefsFindString("config");
 	if (!config || !config_sanitize(config, s->config))
 		strcpy(s->config, CONFIG_DEFAULT);
@@ -123,10 +125,13 @@ static void apply(const struct settings *s)
 	// Off leaves the item alone, so the AHI mode is still there when sound is switched back on
 	PrefsReplaceBool("agent", s->agent != 0);
 	PrefsReplaceBool("modeswitch", s->modeswitch != 0);
-	PrefsReplaceBool("idlewait", s->idlewait != 0);
+	PrefsReplaceBool("idlesleep", s->idlewait != 0);
+	PrefsRemoveItem("idlewait");		// the old name, ignored: every saved file had it false
 	PrefsReplaceBool("remote", s->remote != 0);
 	PrefsReplaceBool("clipboard", s->clipboard != 0);
 	PrefsReplaceBool("appdrop", s->appdrop != 0);
+	PrefsReplaceBool("wheel", s->wheel != 0);
+	PrefsReplaceBool("scale2x", s->scale2x != 0);
 	PrefsReplaceString("config", s->config[0] ? s->config : CONFIG_DEFAULT);
 	PrefsReplaceBool("assistant", false);		// it has done its job
 }
@@ -225,6 +230,7 @@ bool PrefsPreStartCheck(void)
 	precheck_text(list, n, 0, text, sizeof(text));
 	printf("Warning: %s\n", text);
 	WarningAlert(text);
+	precheck_confirmed(list, n);		// the notes shown once were seen
 	return true;
 }
 

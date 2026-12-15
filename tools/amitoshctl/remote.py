@@ -16,6 +16,7 @@ DIAGDIR = "RAM:Amitosh-Diag"
 VERBS = {
     "rstatus": ("STATUS", [], (), 15, "state of host, Mac and AmitoshAgent (works with remote off)"),
     "diag": ("DIAG", [], (), 90, "diagnostic report: screenshot, logs, prefs, info (works with remote off)"),
+    "report": ("REPORT", [], (), 120, "Send report: logs, prefs, machine info into SYS:Amitosh-Report.lha (works with remote off)"),
     "shot": ("SHOT", [], (), 60, "screenshot of the Mac screen"),
     "move": ("MOVE", ["x", "y"], (), 15, "move the mouse"),
     "click": ("CLICK", ["x", "y", "[button]", "[count]"], (), 15, "click (button 0 left; count 2 = double)"),
@@ -29,6 +30,7 @@ VERBS = {
     "uiclick": ("UICLICK", ["window", "control", "[application]"], (), 20, "click a control by name"),
     "menu": ("MENU", ["menu", "item", "[application]"], (), 40, "choose a menu item by name"),
     "quitemu": ("QUITEMU", [], (), 15, "quit the emulator (also when the Mac hangs)"),
+    "shutmac": ("SHUTMAC", [], (), 15, "Mac Special > Shut Down, then the emulator quits"),
     # these need AmitoshAgent running in the Mac
     "sysinfo": ("SYSINFO", [], (), 40, "Mac system information (AmitoshAgent)"),
     "ps": ("PS", [], (), 40, "Mac processes (AmitoshAgent)"),
@@ -162,7 +164,7 @@ def run(ctl, args, C):
 def parse_reply(name, data):
     head, _, body = data.partition(b"\n")
     head = head.decode("latin-1")
-    text = body.decode("latin-1" if name in ("diag", "rstatus") else "mac_roman")
+    text = body.decode("latin-1" if name in ("diag", "rstatus", "report") else "mac_roman")
     rows = [r for r in text.split("\n") if r]
     res = {"status": "ok", "code": "", "detail": "", "lines": rows, "fields": {}, "remote": True}
     words = head.split(" ", 2)

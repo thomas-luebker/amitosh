@@ -26,6 +26,17 @@ struct Window;
 extern void AppDropInit(void);
 extern void AppDropExit(void);
 
+// A double-clicked image (main task, main_amiga.cpp). Kind: -1 not found, 0 not a Mac disk image,
+// else MNT_FLOPPY, MNT_CD or MNT_HD (mountcmd.h).
+extern int AppDropImageKind(const char *path);
+// The running Amitosh publishes these in its instance port; a second start hands an image over
+// to its drop process, which mounts it read-only (like a drop on the window) and replies.
+struct MsgPort;
+extern struct MsgPort *volatile *AppDropPortVar(void);
+extern unsigned long AppDropJobSize(void);
+enum { APPDROP_HO_MOUNTING, APPDROP_HO_NOT_IMAGE, APPDROP_HO_FAILED, APPDROP_HO_NO_DROP, APPDROP_HO_NO_ANSWER };
+extern int AppDropHandOver(struct MsgPort *volatile *port_var, const char *path);
+
 // Presenter process (video_amiga.cpp)
 extern unsigned long appdrop_open(void);		// signal mask of the AppMessage port, 0 = off
 extern void appdrop_sync(struct Window *w);		// the AppWindow follows the current Mac window
@@ -38,6 +49,11 @@ extern void appdrop_close(void);
 extern volatile int appdrop_pending;			// something waits for Mac task time
 extern void appdrop_irq(void);					// from the 60 Hz interrupt (Mac interrupt level)
 extern void appdrop_tasktime(void);				// agent function AGENT_FN_TASKTIME, at Mac task time
+extern int appdrop_take_shutdown(void);			// after appdrop_tasktime: 1 = the Mac is to shut down now
+
+// Any process: ask the Mac for Special > Shut Down (quit requester)
+extern void appdrop_request_shutdown(void);
+extern int appdrop_cancel_shutdown(void);		// 1 = it had not been taken yet
 
 // agent_amiga.cpp, emulation task at Mac task time only
 extern void agent_log(const char *text);		// one line into the Mac log (RAM:Amitosh-Mac.log)

@@ -28,6 +28,8 @@ extern void ADBOp(uint8 op, uint8 *data);
 
 extern void ADBMouseMoved(int x, int y);
 extern void ADBMouseDown(int button);
+extern volatile uint32 ADBClicks, ADBKeys;	// mouse button presses and releases, key presses so far (any source)
+extern bool ADBButtonHeld(void);
 extern void ADBMouseUp(int button);
 
 extern void ADBKeyDown(int code);
@@ -36,5 +38,10 @@ extern void ADBKeyUp(int code);
 extern void ADBInterrupt(void);
 
 extern void ADBSetRelMouseMode(bool relative);
+
+// Amitosh (wheel scrolling, absolute mode only): on = the Mac's mouse position (MTemp,
+// RawMouse, Mouse) goes to x/y while its cursor stays where it is drawn (CrsrCouple 0);
+// off = the cursor follows the mouse again and the position of ADBMouseMoved is put back
+extern void ADBMouseWarp(bool on, int x, int y);
 
 #endif
